@@ -3,11 +3,12 @@
  * Pages content; this Worker answers only /api/* on the same domain, with JSON or package bytes,
  * never HTML. R2 holds only package bytes.
  *
- *   GET    /api/me                      who is signed in, plan, storage used
+ *   GET    /api/me                      who is signed in, the current account (plan, storage used), other accounts, invitations
  *   POST   /api/auth/start              go to the WorkOS sign-in page (signup=1: its sign-up screen)
  *   GET    /api/auth/callback           back from WorkOS: start a session
  *   POST   /api/auth/logout
- *   DELETE /api/me                      delete my account (confirmed with its email)
+ *   DELETE /api/me                      delete my login (confirmed with its email); accounts left with nobody are deleted
+ *   /api/account…, /api/accounts, /api/invites…, /api/join…   accounts, members and invitations (src/accounts.ts)
  *   GET    /api/parts                   my parts
  *   POST   /api/parts                   upload package bytes and an optional thumbnail
  *   POST   /api/folders                 create an owner-only folder record
@@ -22,24 +23,26 @@
  */
 import { env } from "cloudflare:workers";
 import {
-	accountFor,
 	cookieValue,
-	currentUser,
-	displayName,
+	currentSession,
 	endSession,
+	loginFor,
 	randomHex,
 	randomId,
 	sameHex,
 	sha256,
+	startingAccount,
 	startSession,
 	SESSION_COOKIE,
-	type User,
+	type Account,
+	type Login,
 } from "./auth.ts";
+import { accountRoute, deleteLogin, meJson } from "./accounts.ts";
 import { authorizeUrl, exchangeCode, type WorkosConfig } from "./workos.ts";
 import { canStore, dailyStorageCheck } from "./storage.ts";
 import { pruneVersions, purgeParts, sweepOrphans } from "./versions.ts";
 import { ownerMailer } from "./mail.ts";
-import { PLANS, checkPackage } from "./plans.ts";
+import { checkPackage, planOf } from "./plans.ts";
 import { MAX_THUMBNAIL_BYTES } from "../../src/cloud/thumbnailLimits.ts";
 import { validThumbnail } from "./thumbnail.ts";
 import { parseBrand, type Brand } from "../../src/branding/brand.ts";
@@ -77,17 +80,17 @@ function baseHeaders(request: Request, extra: Record<string, string> = {}): Head
 	return cors(request, h);
 }
 
-function json(request: Request, data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+export function json(request: Request, data: unknown, status = 200, extra: Record<string, string> = {}): Response {
 	return new Response(JSON.stringify(data), { status, headers: baseHeaders(request, { "Content-Type": "application/json; charset=utf-8", ...extra }) });
 }
 
-const fail = (request: Request, status: number, error: string, extra: Record<string, string> = {}) => json(request, { error }, status, extra);
+export const fail = (request: Request, status: number, error: string, extra: Record<string, string> = {}) => json(request, { error }, status, extra);
 
-function clientIp(request: Request): string {
+export function clientIp(request: Request): string {
 	return request.headers.get("CF-Connecting-IP") ?? "unknown";
 }
 
-async function body<T>(request: Request): Promise<Partial<T>> {
+export async function body<T>(request: Request): Promise<Partial<T>> {
 	try {
 		const data = await request.json();
 		return data && typeof data === "object" && !Array.isArray(data) ? data as Partial<T> : {};
@@ -96,9 +99,9 @@ async function body<T>(request: Request): Promise<Partial<T>> {
 	}
 }
 
-async function usedBytes(user: User): Promise<number> {
+export async function usedBytes(account: Pick<Account, "id">): Promise<number> {
 	// Every kept version counts (Pro keeps up to 10 per part, plus versions kept permanently).
-	const row = await env.DB.prepare("SELECT COALESCE(SUM(v.bytes), 0) AS n FROM versions v JOIN parts p ON p.id = v.part_id WHERE p.owner_id = ? AND p.deleted_at IS NULL").bind(user.id).first<{ n: number }>();
+	const row = await env.DB.prepare("SELECT COALESCE(SUM(v.bytes), 0) AS n FROM versions v JOIN parts p ON p.id = v.part_id WHERE p.owner_id = ? AND p.deleted_at IS NULL").bind(account.id).first<{ n: number }>();
 	return row?.n ?? 0;
 }
 
@@ -109,11 +112,11 @@ interface Folder {
 	brand_json: string | null;
 }
 
-async function ownedFolder(id: string, user: User): Promise<Folder | null> {
-	return env.DB.prepare("SELECT id, title, visibility, brand_json FROM folders WHERE id = ? AND owner_id = ?").bind(id, user.id).first<Folder>();
+async function ownedFolder(id: string, account: Account): Promise<Folder | null> {
+	return env.DB.prepare("SELECT id, title, visibility, brand_json FROM folders WHERE id = ? AND owner_id = ?").bind(id, account.id).first<Folder>();
 }
 
-function savedBrand(value: string | null | undefined): Brand | null {
+export function savedBrand(value: string | null | undefined): Brand | null {
 	if (value == null) return null;
 	try {
 		return parseBrand(JSON.parse(value)) ?? {};
@@ -128,15 +131,15 @@ function folderJson(folder: Folder) {
 	return { id: folder.id, title: folder.title, brand: savedBrand(folder.brand_json) };
 }
 
-function isBrandInput(value: unknown): boolean {
+export function isBrandInput(value: unknown): boolean {
 	return value === null || (typeof value === "object" && !Array.isArray(value));
 }
 
-function brandSetting(value: unknown): string | null {
+export function brandSetting(value: unknown): string | null {
 	return value === null ? null : JSON.stringify(parseBrand(value) ?? {});
 }
 
-function cleanTitle(value: unknown): string {
+export function cleanTitle(value: unknown): string {
 	return typeof value === "string" ? value.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 120) : "";
 }
 
@@ -147,6 +150,7 @@ interface PartRow {
 	visibility: "public" | "private";
 	folder_id: string | null;
 	has_thumbnail?: number;
+	uploader?: string | null;
 	/** From visiblePart: the part's project, if any (its name, and its branding when the project has its own). */
 	folder_title?: string | null;
 	folder_brand?: string | null;
@@ -160,8 +164,8 @@ interface PartRow {
 	expires_at: number | null;
 }
 
-function partJson(p: PartRow, user: User | null) {
-	const mine = user?.id === p.owner_id;
+function partJson(p: PartRow, account: Account | null) {
+	const mine = account?.id === p.owner_id;
 	return {
 		id: p.id,
 		title: p.title,
@@ -182,7 +186,7 @@ function partJson(p: PartRow, user: User | null) {
 }
 
 /** A part the visitor may see: public, or their own. Private, expired and missing look the same. */
-async function visiblePart(id: string, user: User | null): Promise<PartRow | null> {
+async function visiblePart(id: string, account: Account | null): Promise<PartRow | null> {
 	return env.DB.prepare(`
 		SELECT p.*, pf.title AS folder_title, pf.brand_json AS folder_brand,
 			(SELECT v.sha256 FROM versions v WHERE v.part_id = p.id AND v.n = p.current_version) AS version_sha
@@ -190,7 +194,7 @@ async function visiblePart(id: string, user: User | null): Promise<PartRow | nul
 		LEFT JOIN folders pf ON pf.id = p.folder_id AND pf.owner_id = p.owner_id
 		WHERE p.id = ? AND p.deleted_at IS NULL AND (p.expires_at IS NULL OR p.expires_at > ?)
 		AND (p.owner_id = ? OR p.visibility = 'public')
-	`).bind(id, Date.now(), user?.id ?? null).first<PartRow>();
+	`).bind(id, Date.now(), account?.id ?? null).first<PartRow>();
 }
 
 /** Is this part visible to anyone (public, not expired or deleted)? A part's own privacy decides; a project's
@@ -242,16 +246,16 @@ async function startSignIn(request: Request, url: URL): Promise<Response> {
 }
 
 /** Tells the owner about every new account (owner, 2026-12-15). A failed email never blocks the sign-in. */
-async function announceSignUp(user: User): Promise<void> {
+async function announceSignUp(login: Login): Promise<void> {
 	try {
 		const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>();
 		await ownerMailer(env.ALERTS, OWNER_EMAIL).send(
-			`New Portable Parts sign-up: ${user.email}`,
+			`New Portable Parts sign-up: ${login.email}`,
 			[
 				"Someone created a Portable Parts Cloud account.",
 				"",
-				`Email: ${user.email}`,
-				`Name: ${user.name ?? "(not given)"}`,
+				`Email: ${login.email}`,
+				`Name: ${login.name ?? "(not given)"}`,
 				`When: ${new Date().toUTCString()}`,
 				`Accounts now: ${count?.n ?? "?"}`,
 			].join("\n"),
@@ -264,7 +268,7 @@ async function announceSignUp(user: User): Promise<void> {
 /**
  * WorkOS sends the browser back here with a code and our state. The state must match this browser's
  * cookie and be unused and fresh; the code is exchanged server-side with the API key. An existing
- * account signs in; a new WorkOS user gets an account, and the owner an email.
+ * account signs in; a new WorkOS account gets an account, and the owner an email.
  */
 async function finishSignIn(request: Request, url: URL): Promise<Response> {
 	const config = workosConfig();
@@ -279,12 +283,22 @@ async function finishSignIn(request: Request, url: URL): Promise<Response> {
 	if (!pending) return backToLogin(request, "expired", [clearAuthState]);
 	if (!code || url.searchParams.has("error")) return backToLogin(request, "signin", [clearAuthState]);
 	if (!(await env.AUTH_LIMIT.limit({ key: clientIp(request) })).success) return backToLogin(request, "busy", [clearAuthState]);
-	const who = await exchangeCode(config, code, clientIp(request), request.headers.get("User-Agent") ?? "").catch(() => null);
+	const who = await exchangeCode(config, code, clientIp(request), request.headers.get("Account-Agent") ?? "").catch(() => null);
 	if (!who) return backToLogin(request, "signin", [clearAuthState]);
-	const { user, created } = await accountFor(env.DB, who);
-	if (created) await announceSignUp(user);
-	return redirect(request, "/", [clearAuthState, await startSession(env.DB, user.id)]);
+	const { login, created } = await loginFor(env.DB, who);
+	if (created) await announceSignUp(login);
+	// Straight to My parts with one account and nothing to answer; otherwise the account chooser.
+	const accountId = await startingAccount(env.DB, login.id);
+	const counts = await env.DB.prepare(`
+		SELECT (SELECT COUNT(*) FROM account_members WHERE login_id = ?) AS accounts,
+			(SELECT COUNT(*) FROM account_invites WHERE email = ? AND token_hash IS NULL AND expires_at > ?) AS invites
+	`).bind(login.id, login.email, Date.now()).first<{ accounts: number; invites: number }>();
+	const next = counts && counts.accounts === 1 && counts.invites === 0 ? "/" : "/accounts";
+	return redirect(request, next, [clearAuthState, await startSession(env.DB, login.id, accountId)]);
 }
+
+/** Signed out, or signed in without an account chosen (the screens send you to the account chooser). */
+const noAccount = (request: Request, session: unknown) => session ? fail(request, 409, "Choose an account first.") : fail(request, 401, "Sign in first.");
 
 async function handle(request: Request): Promise<Response> {
 	const url = new URL(request.url);
@@ -308,26 +322,32 @@ async function handle(request: Request): Promise<Response> {
 		if (!origin || !ALLOWED_ORIGINS.has(origin)) return fail(request, 403, "Forbidden.");
 	}
 
-	const user = await currentUser(request, env.DB);
+	const session = await currentSession(request, env.DB);
+	/** The account whose parts this session works with. Parts, projects and branding belong to it. */
+	const account = session?.account ?? null;
 
 	if (method === "GET" && path === "/api/me") {
-		if (!user) return json(request, { signedIn: false }, 401);
-		const plan = PLANS[user.plan];
-		return json(request, { signedIn: true, username: displayName(user), email: user.email, plan: user.plan, used: await usedBytes(user), limit: plan.storage, maxPart: plan.maxPart, limits: plan.perType, brand: savedBrand(user.brand_json) });
+		if (!session) return json(request, { signedIn: false }, 401);
+		return json(request, await meJson(session));
+	}
+
+	if (path === "/api/accounts" || path.startsWith("/api/account/") || path === "/api/account" || path.startsWith("/api/invites/") || path.startsWith("/api/join")) {
+		return accountRoute(request, session, path);
 	}
 
 	if (path === "/api/branding" && (method === "GET" || method === "PATCH")) {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!account) return noAccount(request, session);
 		if (method === "GET") {
 			const folderId = url.searchParams.get("folder");
-			const folder = folderId ? await ownedFolder(folderId, user) : null;
+			const folder = folderId ? await ownedFolder(folderId, account) : null;
 			if (folderId && !folder) return fail(request, 404, "Folder not found.");
-			return json(request, { brand: savedBrand(folder?.brand_json ?? user.brand_json) });
+			return json(request, { brand: savedBrand(folder?.brand_json ?? account.brand_json) });
 		}
+		if (account.role !== "admin") return fail(request, 403, "Only the account's admins change its default branding.");
 		const settings = await body<{ brand: unknown }>(request);
 		if (!isBrandInput(settings.brand)) return fail(request, 400, "Invalid branding.");
 		const value = brandSetting(settings.brand);
-		await env.DB.prepare("UPDATE users SET brand_json = ? WHERE id = ?").bind(value, user.id).run();
+		await env.DB.prepare("UPDATE accounts SET brand_json = ? WHERE id = ?").bind(value, account.id).run();
 		return json(request, { brand: savedBrand(value) });
 	}
 
@@ -346,24 +366,14 @@ async function handle(request: Request): Promise<Response> {
 		return r;
 	}
 
-	// Delete my account (owner, 2026-12-15): asks for the account's email as confirmation; removes every
-	// part's files, versions, thumbnails, projects, sessions and the account itself, at once.
+	// Delete my login (owner, 2026-12-15 and 2026-12-19): asks for the login's email as confirmation. The login
+	// leaves every account; an account left with nobody is deleted with its parts' files.
 	if (method === "DELETE" && path === "/api/me") {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!session) return fail(request, 401, "Sign in first.");
 		if (!(await env.AUTH_LIMIT.limit({ key: clientIp(request) })).success) return fail(request, 429, "Too many attempts. Wait a minute and try again.", { "Retry-After": "60" });
 		const { email } = await body<{ email: string }>(request);
-		if (typeof email !== "string" || email.trim().toLowerCase() !== user.email.toLowerCase()) return fail(request, 403, "That email doesn't match this account.");
-		const { results } = await env.DB.prepare("SELECT v.r2_key FROM versions v JOIN parts p ON p.id = v.part_id WHERE p.owner_id = ?").bind(user.id).all<{ r2_key: string }>();
-		const keys = results.map((r) => r.r2_key);
-		for (let i = 0; i < keys.length; i += 1000) await env.FILES.delete(keys.slice(i, i + 1000));
-		await env.DB.batch([
-			env.DB.prepare("DELETE FROM versions WHERE part_id IN (SELECT id FROM parts WHERE owner_id = ?)").bind(user.id),
-			env.DB.prepare("DELETE FROM part_thumbnails WHERE part_id IN (SELECT id FROM parts WHERE owner_id = ?)").bind(user.id),
-			env.DB.prepare("DELETE FROM parts WHERE owner_id = ?").bind(user.id),
-			env.DB.prepare("DELETE FROM folders WHERE owner_id = ?").bind(user.id),
-			env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
-			env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
-		]);
+		if (typeof email !== "string" || email.trim().toLowerCase() !== session.login.email.toLowerCase()) return fail(request, 403, "That email doesn't match this login.");
+		await deleteLogin(session.login.id);
 		return json(request, { ok: true }, 200, { "Set-Cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` });
 	}
 
@@ -372,30 +382,33 @@ async function handle(request: Request): Promise<Response> {
 	}
 
 	if (method === "GET" && path === "/api/parts") {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!account) return noAccount(request, session);
 		const [parts, folders] = await env.DB.batch([
 			env.DB.prepare(`
-				SELECT p.*, EXISTS (SELECT 1 FROM part_thumbnails t WHERE t.part_id = p.id) AS has_thumbnail
-				FROM parts p WHERE p.owner_id = ? AND p.deleted_at IS NULL ORDER BY p.updated_at DESC
-			`).bind(user.id),
-			env.DB.prepare("SELECT id, title, visibility, brand_json FROM folders WHERE owner_id = ? ORDER BY title COLLATE NOCASE, id").bind(user.id),
+				SELECT p.*, EXISTS (SELECT 1 FROM part_thumbnails t WHERE t.part_id = p.id) AS has_thumbnail,
+					COALESCE(NULLIF(ub.name, ''), ub.email) AS uploader
+				FROM parts p LEFT JOIN users ub ON ub.id = p.uploaded_by
+				WHERE p.owner_id = ? AND p.deleted_at IS NULL ORDER BY p.updated_at DESC
+			`).bind(account.id),
+			env.DB.prepare("SELECT id, title, visibility, brand_json FROM folders WHERE owner_id = ? ORDER BY title COLLATE NOCASE, id").bind(account.id),
 		]);
 		const results = parts.results as PartRow[];
-		const plan = PLANS[user.plan];
+		const plan = planOf(account);
 		return json(request, {
-			parts: results.map((p) => partJson(p, user)),
+			// In a Team account, who uploaded each part.
+			parts: results.map((p) => ({ ...partJson(p, account), ...(account.plan === "team" ? { uploadedBy: p.uploader ?? null } : {}) })),
 			folders: (folders.results as Folder[]).map(folderJson),
 			used: results.reduce((n, p) => n + p.bytes, 0),
 			limit: plan.storage,
 			maxPart: plan.maxPart,
 			limits: plan.perType,
-			plan: user.plan,
+			plan: account.plan,
 		});
 	}
 
 	const folderMatch = /^\/api\/folders\/([0-9A-Za-z]{22})$/.exec(path);
 	if (method === "DELETE" && folderMatch) {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!account) return noAccount(request, session);
 		const id = folderMatch[1];
 		// Unfile the parts; each keeps its own privacy.
 		const [, removed] = await env.DB.batch([
@@ -403,46 +416,46 @@ async function handle(request: Request): Promise<Response> {
 				UPDATE parts SET folder_id = NULL
 				WHERE folder_id = ? AND owner_id = ?
 				AND EXISTS (SELECT 1 FROM folders WHERE id = ? AND owner_id = ?)
-			`).bind(id, user.id, id, user.id),
-			env.DB.prepare("DELETE FROM folders WHERE id = ? AND owner_id = ?").bind(id, user.id),
+			`).bind(id, account.id, id, account.id),
+			env.DB.prepare("DELETE FROM folders WHERE id = ? AND owner_id = ?").bind(id, account.id),
 		]);
 		return removed.meta.changes ? json(request, { ok: true }) : fail(request, 404, "Folder not found.");
 	}
 	const creatingFolder = method === "POST" && path === "/api/folders";
 	if (creatingFolder || (method === "PATCH" && folderMatch)) {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!account) return noAccount(request, session);
 		const b = await body<{ allParts: Folder["visibility"]; title: string; brand: unknown }>(request);
 		if (b.allParts !== undefined && b.allParts !== "public" && b.allParts !== "private") return fail(request, 400, "Privacy is public or private.");
 		if (b.brand !== undefined && !isBrandInput(b.brand)) return fail(request, 400, "Invalid branding.");
-		const existing = folderMatch ? await ownedFolder(folderMatch[1], user) : null;
+		const existing = folderMatch ? await ownedFolder(folderMatch[1], account) : null;
 		if (folderMatch && !existing) return fail(request, 404, "Folder not found.");
 		const title = b.title === undefined ? null : cleanTitle(b.title);
 		if (title === "") return fail(request, 400, "Enter a folder name.");
 		const brand = b.brand === undefined ? null : brandSetting(b.brand);
 		if (existing) {
 			// Make all public / Make all private: every part in the project at once.
-			if (b.allParts) await env.DB.prepare("UPDATE parts SET visibility = ?, updated_at = ? WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL").bind(b.allParts, Date.now(), existing.id, user.id).run();
+			if (b.allParts) await env.DB.prepare("UPDATE parts SET visibility = ?, updated_at = ? WHERE folder_id = ? AND owner_id = ? AND deleted_at IS NULL").bind(b.allParts, Date.now(), existing.id, account.id).run();
 			const updated = await env.DB.prepare(`
 				UPDATE folders SET title = COALESCE(?, title),
 				brand_json = CASE WHEN ? THEN ? ELSE brand_json END
 				WHERE id = ? AND owner_id = ? RETURNING id, title, visibility, brand_json
-			`).bind(title, Number(b.brand !== undefined), brand, existing.id, user.id).first<Folder>();
+			`).bind(title, Number(b.brand !== undefined), brand, existing.id, account.id).first<Folder>();
 			return updated ? json(request, folderJson(updated)) : fail(request, 404, "Folder not found.");
 		}
 		if (!title) return fail(request, 400, "Enter a folder name.");
 		const id = randomId();
 		const visibility = "private"; // unused column kept for the schema
-		await env.DB.prepare("INSERT INTO folders (id, owner_id, title, visibility, brand_json) VALUES (?, ?, ?, ?, ?)").bind(id, user.id, title, visibility, brand).run();
+		await env.DB.prepare("INSERT INTO folders (id, owner_id, title, visibility, brand_json) VALUES (?, ?, ?, ?, ?)").bind(id, account.id, title, visibility, brand).run();
 		return json(request, folderJson({ id, title, visibility, brand_json: brand }), 201);
 	}
 
 	if (method === "POST" && path === "/api/parts") {
-		if (!user) return fail(request, 401, "Sign in first.");
-		if (!(await env.UPLOAD_LIMIT.limit({ key: user.id })).success) return fail(request, 429, "Too many uploads. Wait a minute and try again.", { "Retry-After": "60" });
+		if (!account) return noAccount(request, session);
+		if (!(await env.UPLOAD_LIMIT.limit({ key: session!.login.id })).success) return fail(request, 429, "Too many uploads. Wait a minute and try again.", { "Retry-After": "60" });
 		const folderId = request.headers.get("X-Folder-Id");
-		if (folderId !== null && !await ownedFolder(folderId, user)) return fail(request, 404, "Folder not found.");
-		const plan = PLANS[user.plan];
-		const read = await readUpload(request, user);
+		if (folderId !== null && !await ownedFolder(folderId, account)) return fail(request, 404, "Folder not found.");
+		const plan = planOf(account);
+		const read = await readUpload(request, account);
 		if (read instanceof Response) return read;
 		const { bytes, thumbnail } = read;
 		let title = "";
@@ -462,8 +475,8 @@ async function handle(request: Request): Promise<Response> {
 		await env.FILES.put(r2Key, bytes, { httpMetadata: { contentType: "application/octet-stream" } });
 		const inserts = [
 			env.DB.prepare(
-				"INSERT INTO parts (id, owner_id, title, visibility, encrypted, current_version, bytes, created_at, updated_at, expires_at, content_key, folder_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
-			).bind(id, user.id, title, visibility, bytes[1] & 0x10 ? 1 : 0, bytes.length, now, now, user.plan === "free" ? now + 90 * DAY : null, contentKey, folderId),
+				"INSERT INTO parts (id, owner_id, title, visibility, encrypted, current_version, bytes, created_at, updated_at, expires_at, content_key, folder_id, uploaded_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+			).bind(id, account.id, title, visibility, bytes[1] & 0x10 ? 1 : 0, bytes.length, now, now, plan.expires ? now + 90 * DAY : null, contentKey, folderId, session!.login.id),
 			env.DB.prepare("INSERT INTO versions (part_id, n, r2_key, bytes, sha256, created_at) VALUES (?, 1, ?, ?, ?, ?)").bind(id, r2Key, bytes.length, shaHex, now),
 		];
 		if (thumbnail) inserts.push(env.DB.prepare("INSERT INTO part_thumbnails (part_id, jpeg) VALUES (?, ?)").bind(id, thumbnail));
@@ -477,17 +490,17 @@ async function handle(request: Request): Promise<Response> {
 	}
 
 	if (method === "GET" && path === "/api/parts/lookup") {
-		if (!user) return fail(request, 401, "Sign in first.");
+		if (!account) return noAccount(request, session);
 		const key = url.searchParams.get("key") ?? "";
 		if (!/^[0-9a-f]{64}$/.test(key)) return fail(request, 400, "Bad key.");
 		const row = await env.DB.prepare("SELECT id, updated_at FROM parts WHERE owner_id = ? AND content_key = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1")
-			.bind(user.id, key)
+			.bind(account.id, key)
 			.first<{ id: string; updated_at: number }>();
 		return row ? json(request, { id: row.id, link: shareLink(url.origin, row.id, row.updated_at) }) : fail(request, 404, "Not in your cloud.");
 	}
 
 	const vm = /^\/api\/parts\/([0-9A-Za-z]{22})\/versions(?:\/(\d{1,6})\/(restore|keep))?$/.exec(path);
-	if (vm) return versionRoute(request, user, vm[1], vm[2] ? Number(vm[2]) : null, vm[3] as "restore" | "keep" | undefined);
+	if (vm) return versionRoute(request, account, vm[1], vm[2] ? Number(vm[2]) : null, vm[3] as "restore" | "keep" | undefined);
 
 	const m = /^\/api\/parts\/([0-9A-Za-z]{22})(?:\/(package|thumbnail))?$/.exec(path);
 	if (m) {
@@ -496,18 +509,18 @@ async function handle(request: Request): Promise<Response> {
 			if (asset === "thumbnail") {
 				// The owner's, or any public part's (messaging apps fetch it for link previews). Never for
 				// encrypted parts. Private and missing parts answer the same "not found".
-				const p = await visiblePart(id, user);
+				const p = await visiblePart(id, account);
 				const image = p && !p.encrypted ? await env.DB.prepare("SELECT jpeg FROM part_thumbnails WHERE part_id = ?").bind(id).first<{ jpeg: number[] }>() : null;
 				if (!p || !image) return fail(request, 404, "Thumbnail not found.");
-				const isPublic = p.owner_id !== user?.id || (await isPubliclyVisible(id));
+				const isPublic = p.owner_id !== account?.id || (await isPubliclyVisible(id));
 				return new Response(Uint8Array.from(image.jpeg), {
 					headers: baseHeaders(request, { "Content-Type": "image/jpeg", "Cache-Control": isPublic ? "public, max-age=300" : "private, no-store" }),
 				});
 			}
 			if (!(await env.VIEW_LIMIT.limit({ key: clientIp(request) })).success) return fail(request, 429, "Too many requests. Wait a minute and try again.", { "Retry-After": "60" });
-			const p = await visiblePart(id, user);
+			const p = await visiblePart(id, account);
 			if (!p) return fail(request, 404, "This part doesn't exist, or it's private.");
-			if (!asset) return json(request, partJson(p, user));
+			if (!asset) return json(request, partJson(p, account));
 			const v = await env.DB.prepare("SELECT r2_key FROM versions WHERE part_id = ? AND n = ?").bind(id, p.current_version).first<{ r2_key: string }>();
 			const obj = v ? await env.FILES.get(v.r2_key) : null;
 			if (!obj) return fail(request, 404, "This part's file is missing.");
@@ -521,25 +534,25 @@ async function handle(request: Request): Promise<Response> {
 			});
 		}
 		if (asset) return fail(request, 405, "Method not allowed.");
-		if (!user) return fail(request, 401, "Sign in first.");
-		const own = await env.DB.prepare("SELECT * FROM parts WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, user.id).first<PartRow>();
+		if (!account) return noAccount(request, session);
+		const own = await env.DB.prepare("SELECT * FROM parts WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, account.id).first<PartRow>();
 		if (!own) return fail(request, 404, "This part doesn't exist, or it's private.");
 		if (method === "PATCH") {
 			const b = await body<{ visibility: PartRow["visibility"]; title: string; folderId: string | null }>(request);
 			if (b.visibility !== undefined && b.visibility !== "public" && b.visibility !== "private") return fail(request, 400, "Visibility is public or private.");
-			if (b.folderId != null && (typeof b.folderId !== "string" || !await ownedFolder(b.folderId, user))) return fail(request, 404, "Folder not found.");
+			if (b.folderId != null && (typeof b.folderId !== "string" || !await ownedFolder(b.folderId, account))) return fail(request, 404, "Folder not found.");
 			const now = Date.now();
 			const updated = await env.DB.prepare(`
 				UPDATE parts SET visibility = COALESCE(?, visibility), title = COALESCE(?, title),
 				folder_id = CASE WHEN ? THEN ? ELSE folder_id END, updated_at = ?
 				WHERE id = ? AND owner_id = ? AND deleted_at IS NULL RETURNING *
-			`).bind(b.visibility ?? null, cleanTitle(b.title) || null, Number(b.folderId !== undefined), b.folderId ?? null, now, id, user.id).first<PartRow>();
-			return updated ? json(request, partJson(updated, user)) : fail(request, 404, "This part doesn't exist, or it's private.");
+			`).bind(b.visibility ?? null, cleanTitle(b.title) || null, Number(b.folderId !== undefined), b.folderId ?? null, now, id, account.id).first<PartRow>();
+			return updated ? json(request, partJson(updated, account)) : fail(request, 404, "This part doesn't exist, or it's private.");
 		}
-		if (method === "PUT") return saveVersion(request, url, own, user);
+		if (method === "PUT") return saveVersion(request, url, own, account);
 		if (method === "DELETE") {
 			// The link stops working at once; the daily cleanup removes the files after 30 days (plan §4).
-			await env.DB.prepare("UPDATE parts SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(Date.now(), id, user.id).run();
+			await env.DB.prepare("UPDATE parts SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(Date.now(), id, account.id).run();
 			return json(request, { ok: true });
 		}
 	}
@@ -548,8 +561,8 @@ async function handle(request: Request): Promise<Response> {
 }
 
 /** A package upload (POST /api/parts, PUT /api/parts/:id): the package, an optional thumbnail, and the plan's checks. */
-async function readUpload(request: Request, user: User): Promise<{ bytes: Uint8Array; thumbnail: ArrayBuffer | null } | Response> {
-	const plan = PLANS[user.plan];
+async function readUpload(request: Request, account: Account): Promise<{ bytes: Uint8Array; thumbnail: ArrayBuffer | null } | Response> {
+	const plan = planOf(account);
 	const declared = Number(request.headers.get("Content-Length") ?? "0");
 	const multipart = request.headers.get("Content-Type")?.startsWith("multipart/form-data");
 	const overhead = multipart ? MAX_THUMBNAIL_BYTES + 4096 : 0;
@@ -573,7 +586,7 @@ async function readUpload(request: Request, user: User): Promise<{ bytes: Uint8A
 	}
 	const problem = checkPackage(bytes, plan);
 	if (problem) return fail(request, problem.status, problem.error);
-	if ((await usedBytes(user)) + bytes.length > plan.storage) return fail(request, 413, `That would pass your ${plan.storage / 1_000_000_000} GB of storage.`);
+	if ((await usedBytes(account)) + bytes.length > plan.storage) return fail(request, 413, `That would pass your ${plan.storage / 1_000_000_000} GB of storage.`);
 	if (!(await canStore(env.DB, bytes.length))) return fail(request, 507, "Cloud storage is full right now. Try again later.");
 	return { bytes, thumbnail };
 }
@@ -587,9 +600,9 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
  * Save edits under the same link (owner, 2026-12-15): a new version becomes current, older ones are
  * kept as the plan allows. The link, privacy, project and expiry date stay as they are.
  */
-async function saveVersion(request: Request, url: URL, part: PartRow, user: User): Promise<Response> {
-	if (!(await env.UPLOAD_LIMIT.limit({ key: user.id })).success) return fail(request, 429, "Too many uploads. Wait a minute and try again.", { "Retry-After": "60" });
-	const read = await readUpload(request, user);
+async function saveVersion(request: Request, url: URL, part: PartRow, account: Account): Promise<Response> {
+	if (!(await env.UPLOAD_LIMIT.limit({ key: account.id })).success) return fail(request, 429, "Too many uploads. Wait a minute and try again.", { "Retry-After": "60" });
+	const read = await readUpload(request, account);
 	if (read instanceof Response) return read;
 	const { bytes, thumbnail } = read;
 	// Autosave (owner, 2026-12-15): saves from the same editing session update that session's version
@@ -613,7 +626,7 @@ async function saveVersion(request: Request, url: URL, part: PartRow, user: User
 			? env.DB.prepare("UPDATE versions SET bytes = ?, sha256 = ?, created_at = ? WHERE part_id = ? AND n = ?").bind(bytes.length, sha, now, part.id, n)
 			: env.DB.prepare("INSERT INTO versions (part_id, n, r2_key, bytes, sha256, created_at, session) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(part.id, n, r2Key, bytes.length, sha, now, session),
 		env.DB.prepare("UPDATE parts SET current_version = ?, bytes = ?, encrypted = ?, content_key = COALESCE(?, content_key), updated_at = ? WHERE id = ? AND owner_id = ?")
-			.bind(n, bytes.length, encrypted, contentKey, now, part.id, user.id),
+			.bind(n, bytes.length, encrypted, contentKey, now, part.id, account.id),
 	];
 	// The thumbnail follows the saved version; an encrypted part never keeps one.
 	if (thumbnail) writes.push(env.DB.prepare("INSERT INTO part_thumbnails (part_id, jpeg) VALUES (?, ?) ON CONFLICT(part_id) DO UPDATE SET jpeg = excluded.jpeg").bind(part.id, thumbnail));
@@ -624,7 +637,7 @@ async function saveVersion(request: Request, url: URL, part: PartRow, user: User
 		if (!current) await env.FILES.delete(r2Key).catch(() => undefined);
 		throw err;
 	}
-	if (!current) await pruneVersions(env.DB, env.FILES, part.id, PLANS[user.plan].versions);
+	if (!current) await pruneVersions(env.DB, env.FILES, part.id, planOf(account).versions);
 	return json(request, { id: part.id, version: n, link: shareLink(url.origin, part.id, now) });
 }
 
@@ -633,11 +646,11 @@ async function saveVersion(request: Request, url: URL, part: PartRow, user: User
  * POST /api/parts/:id/versions/:n/restore: make an older version current again (same link).
  * POST /api/parts/:id/versions/:n/keep {keep}: Pro: keep a version permanently, or stop.
  */
-async function versionRoute(request: Request, user: User | null, id: string, n: number | null, action: "restore" | "keep" | undefined): Promise<Response> {
-	if (!user) return fail(request, 401, "Sign in first.");
-	const part = await env.DB.prepare("SELECT * FROM parts WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, user.id).first<PartRow>();
+async function versionRoute(request: Request, account: Account | null, id: string, n: number | null, action: "restore" | "keep" | undefined): Promise<Response> {
+	if (!account) return fail(request, 401, "Sign in first.");
+	const part = await env.DB.prepare("SELECT * FROM parts WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, account.id).first<PartRow>();
 	if (!part) return fail(request, 404, "This part doesn't exist, or it's private.");
-	const plan = PLANS[user.plan];
+	const plan = planOf(account);
 	if (request.method === "GET" && n === null) {
 		const { results } = await env.DB.prepare("SELECT n, bytes, pinned, created_at FROM versions WHERE part_id = ? ORDER BY n DESC").bind(id).all<{ n: number; bytes: number; pinned: number; created_at: number }>();
 		return json(request, {
@@ -651,10 +664,10 @@ async function versionRoute(request: Request, user: User | null, id: string, n: 
 	if (!version) return fail(request, 404, "That version isn't kept any more.");
 	if (action === "restore") {
 		const now = Date.now();
-		await env.DB.prepare("UPDATE parts SET current_version = ?, bytes = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(n, version.bytes, now, id, user.id).run();
+		await env.DB.prepare("UPDATE parts SET current_version = ?, bytes = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(n, version.bytes, now, id, account.id).run();
 		return json(request, { id, version: n, link: shareLink(new URL(request.url).origin, id, now) });
 	}
-	if (user.plan !== "pro") return fail(request, 403, "Keeping versions permanently is part of Pro.");
+	if (plan.versions <= 1) return fail(request, 403, "Keeping versions permanently is part of Pro.");
 	const { keep } = await body<{ keep: boolean }>(request);
 	await env.DB.prepare("UPDATE versions SET pinned = ? WHERE part_id = ? AND n = ?").bind(keep ? 1 : 0, id, n).run();
 	if (!keep) await pruneVersions(env.DB, env.FILES, id, plan.versions);

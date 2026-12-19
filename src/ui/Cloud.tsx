@@ -221,13 +221,16 @@ export function CloudButton() {
   }
   return (
     <>
-      <button type="button" class="btn cloud-btn" onClick={() => setOpen(true)} data-testid="cloud-upload" title="Save this part to your Portable Parts Cloud">
-        <CloudIcon /> <span class="btn-label">Upload to Cloud</span>
+      <button type="button" class="btn cloud-btn" onClick={() => setOpen(true)} data-testid="cloud-upload" title={`Save this part to ${cloud.me.account.name} in Portable Parts Cloud`}>
+        <CloudIcon /> <span class="btn-label">Upload to Cloud{cloud.me.accounts.length > 1 ? ` (${shortName(cloud.me.account.name)})` : ''}</span>
       </button>
       {dialog}
     </>
   );
 }
+
+/** An account's name short enough for the header button, which never wraps. */
+const shortName = (name: string) => (name.length > 18 ? name.slice(0, 17).trimEnd() + '…' : name);
 
 function CloudIcon({ done = false }: { done?: boolean }) {
   return (
@@ -292,7 +295,7 @@ function CloudUploadDialog({ me: user, onClose, onDone }: { me: CloudMe; onClose
         {state.kind === 'done' ? (
           <div class="cloud-done" data-testid="cloud-done">
             <p>
-              <strong>Saved to your cloud.</strong> {visibility === 'public' ? 'Anyone with the link can open it.' : 'Only you can open it, signed in.'}
+              <strong>Saved to your cloud.</strong> {visibility === 'public' ? 'Anyone with the link can open it.' : user.plan === 'team' ? `Only people in ${user.account.name} can open it, signed in.` : 'Only you can open it, signed in.'}
             </p>
             <div class="cloud-link-row">
               <input type="text" readOnly value={state.link} data-testid="cloud-link" onFocus={(e) => e.currentTarget.select()} />
@@ -324,7 +327,7 @@ function CloudUploadDialog({ me: user, onClose, onDone }: { me: CloudMe; onClose
             <div class="cloud-access" role="radiogroup" aria-label="Who can open it">
               {(
                 [
-                  ['private', 'Private', 'Only you, signed in.'],
+                  ['private', 'Private', user.plan === 'team' ? `Only people in ${user.account.name}, signed in.` : 'Only you, signed in.'],
                   ['public', 'Public', 'Anyone with the link. Kept out of search engines.'],
                 ] as const
               ).map(([v, label, note]) => (
@@ -338,9 +341,12 @@ function CloudUploadDialog({ me: user, onClose, onDone }: { me: CloudMe; onClose
               ))}
             </div>
             <p class="cloud-plan">
+              {user.accounts.length > 1 && <>Uploads to {user.account.name}. Switch accounts in the Cloud.<br /></>}
               {user.plan === 'pro'
                 ? `Pro plan: ${formatBytes(user.used)} of ${formatBytes(user.limit)} used. Kept while your plan is active.`
-                : `Free plan: ${formatBytes(user.used)} of ${formatBytes(user.limit)} used. Deleted 90 days after upload; Pro keeps files.`}
+                : user.plan === 'team'
+                  ? `Team plan: ${formatBytes(user.used)} of ${formatBytes(user.limit)} used. Deleted 90 days after upload during the preview.`
+                  : `Free plan: ${formatBytes(user.used)} of ${formatBytes(user.limit)} used. Deleted 90 days after upload; Pro keeps files.`}
             </p>
             {tooBig.length > 0 && (
               <p class="share-status err" role="alert" data-testid="cloud-too-big">

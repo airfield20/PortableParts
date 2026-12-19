@@ -8,21 +8,13 @@
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './cloud.css';
-import { deleteAccount, listParts, me, uploadPackage, type CloudFolder, type CloudMe, type CloudPart } from '../src/cloud/api';
+import { listParts, login, me, uploadPackage, type CloudFolder, type CloudMe, type CloudPart } from '../src/cloud/api';
 import { makeCloudPartUrl } from '../src/cloud/config';
 import { checkLooseFiles, fileTypeOf, keyOfPackage, packageFromPpartHtml, packLooseFiles } from '../src/cloud/pack';
 import type { ThumbnailSource } from '../src/cloud/thumbnail';
-import { downloadPartFile, EntryEditor, EXPORT_VIEWER_BYTES, exportAllParts, expiringSoon, FolderPicker, formatDate, PartsIcon, PartsTable, untilDeletion, type Editing, type PartsSort } from './parts-list';
-import { Header } from './shell';
-import { AccountBrandingDialog } from './branding';
+import { downloadPartFile, EntryEditor, exportAllParts, expiringSoon, FolderPicker, formatDate, PartsIcon, PartsTable, untilDeletion, type Editing, type PartsSort } from './parts-list';
+import { formatBytes, Header, planNote, resumeJoin } from './shell';
 
-const GB = 1_000_000_000;
-function formatBytes(n: number): string {
-  if (n < 1000) return `${n} B`;
-  if (n < 1_000_000) return `${Math.round(n / 1000)} KB`;
-  if (n < GB) return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)} MB`;
-  return `${Number((n / GB).toFixed(2))} GB`;
-}
 /** A .ppart.html (or older .PartView.html) file: any HTML file is read for its package. */
 const isPpart = (f: File) => /\.html?$/i.test(f.name);
 
@@ -45,7 +37,6 @@ function PartsPage() {
       return 'updated';
     }
   });
-  const [editingBrand, setEditingBrand] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
 
@@ -59,10 +50,13 @@ function PartsPage() {
   };
 
   useEffect(() => {
-    void me().then((m) => {
+    void login().then((m) => {
       // Signed out: the Cloud's landing page on the main site.
       if (!m) return location.replace('https://portable.parts/cloud');
-      setUser(m);
+      if (resumeJoin()) return;
+      // No account chosen yet (or removed from it): the account chooser.
+      if (!m.account) return location.replace('/accounts');
+      setUser(m as CloudMe);
       void reload();
     });
   }, []);
@@ -110,7 +104,7 @@ function PartsPage() {
 
   return (
     <>
-      <Header username={user.username} wide />
+      <Header me={user} wide />
       <main>
         <div class="wrap wide">
           <div class="heading">
@@ -159,23 +153,17 @@ function PartsPage() {
                   <rect width="100" height="8" class="track" />
                   <rect width={barWidth} height="8" class="fill" />
                 </svg>
-                <p>
-                  {user.plan === 'pro'
-                    ? 'Pro plan: 25 GB, files kept while your plan is active.'
-                    : 'Free plan: each file is deleted 90 days after you upload it. Pro keeps files and holds 25 GB, for $3.99 a month or $36 a year.'}
-                </p>
+                <p>{planNote(user)}</p>
               </section>
               <button type="button" class="side-card drop-card" onClick={() => picker.current?.click()} data-testid="drop-card">
                 <PartsIcon name="part" />
                 <strong>Add parts</strong>
                 <span>Drop a .ppart.html, or a STEP with its prints, anywhere on this page. Or click to choose files.</span>
               </button>
-              <section class="side-card" aria-label="Branding">
-                <h2>Branding</h2>
-                <p>Your icon, title and theme for new parts. A project's own branding wins for the parts in it.</p>
-                <button type="button" class="btn" onClick={() => setEditingBrand(true)}>Default branding</button>
-              </section>
-              {list && <AccountCard username={user.username} email={user.email} parts={list.parts} folders={folders} />}
+              <a class="side-card settings-card" href="/settings" data-testid="settings-card">
+                <strong>Account settings</strong>
+                <span>Branding, {user.plan === 'team' ? 'members, ' : ''}downloading every part, and deleting the account.</span>
+              </a>
             </aside>
             <section class="parts-main" aria-label="Parts">
               <div class="parts-toolbar">
@@ -212,7 +200,7 @@ function PartsPage() {
       <div class={`drop-veil ${dropping ? 'on' : ''}`} aria-hidden="true">
         Drop to upload
       </div>
-      {pending && !editing && !editingBrand && (
+      {pending && !editing && (
         <UploadCard
           files={pending}
           user={user}
@@ -237,14 +225,6 @@ function PartsPage() {
           }}
         />
       )}
-      {editingBrand && <AccountBrandingDialog
-        initial={user.brand ?? null}
-        onClose={() => setEditingBrand(false)}
-        onSaved={(brand) => {
-          setUser({ ...user, brand });
-          setEditingBrand(false);
-        }}
-      />}
     </>
   );
 }
@@ -338,7 +318,7 @@ function UploadCard({ files, user, folders, onClose, onDone }: { files: File[]; 
             <div class="choices" role="radiogroup" aria-label="Who can open it">
               {(
                 [
-                  ['private', 'Private', 'Only you, signed in.'],
+                  ['private', 'Private', user.plan === 'team' ? `Only people in ${user.account.name}, signed in.` : 'Only you, signed in.'],
                   ['public', 'Public', 'Anyone with the link. Kept out of search engines.'],
                 ] as const
               ).map(([v, label, note]) => (
@@ -351,7 +331,7 @@ function UploadCard({ files, user, folders, onClose, onDone }: { files: File[]; 
                 </label>
               ))}
             </div>
-            {user.plan === 'free' && <p class="hint">Free plan: this part is deleted 90 days after upload.</p>}
+            {user.plan !== 'pro' && <p class="hint">{user.plan === 'team' ? 'Team plan during the preview' : 'Free plan'}: this part is deleted 90 days after upload.</p>}
           </>
         )}
         {error && (
@@ -415,76 +395,5 @@ function ExpiryWarning({ parts, folders }: { parts: CloudPart[]; folders: CloudF
         {progress || (one ? 'Download it' : `Download these ${soon.length}`)}
       </button>
     </div>
-  );
-}
-
-/**
- * Account (owner, 2026-12-15): download every part as a zip of .ppart.html files (a folder per project),
- * and delete the account, which asks for the account's email and removes everything at once.
- */
-function AccountCard({ username, email, parts, folders }: { username: string; email: string; parts: CloudPart[]; folders: CloudFolder[] }) {
-  const [progress, setProgress] = useState<string>('');
-  const [error, setError] = useState('');
-  const [deleting, setDeleting] = useState(false);
-  const estimate = parts.reduce((n, p) => n + p.bytes + EXPORT_VIEWER_BYTES, 0);
-  async function downloadAll() {
-    setError('');
-    try {
-      await exportAllParts(parts, folders, (done, total) => setProgress(done < total ? `Packing ${done + 1} of ${total}…` : 'Making the zip…'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setProgress('');
-    }
-  }
-  return (
-    <section class="side-card" aria-label="Account">
-      <h2>Account</h2>
-      <p>Signed in as <strong>{username}</strong>{email !== username && <><br /><small class="side-note">{email}</small></>}</p>
-      <button type="button" class="btn" disabled={!parts.length || !!progress} onClick={() => void downloadAll()} data-testid="download-all">
-        {progress || 'Download all parts'}
-      </button>
-      {parts.length > 0 && !progress && <small class="side-note">A zip of {parts.length} {parts.length === 1 ? 'part' : 'parts'}, about {formatBytes(estimate)}. Each opens offline.</small>}
-      {error && <p class="error" role="alert">{error}</p>}
-      <button type="button" class="btn danger" onClick={() => setDeleting(true)} data-testid="delete-account">Delete account</button>
-      {deleting && <DeleteAccountDialog count={parts.length} email={email} onClose={() => setDeleting(false)} />}
-    </section>
-  );
-}
-
-function DeleteAccountDialog({ count, email, onClose }: { count: number; email: string; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [typed, setTyped] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  async function confirm() {
-    setBusy(true);
-    setError('');
-    try {
-      await deleteAccount(typed.trim());
-      location.href = '/login';
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setBusy(false);
-    }
-  }
-  return (
-    <dialog ref={dialog} class="entry-dialog upload-card" aria-labelledby="delete-account-heading" onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}>
-      <form onSubmit={(e) => { e.preventDefault(); if (typed.trim() && !busy) void confirm(); }}>
-        <h2 id="delete-account-heading">Delete your account?</h2>
-        <p>This permanently deletes your account, your {count} {count === 1 ? 'part' : 'parts'}, every saved version and all your projects. Their links stop working at once. This can't be undone.</p>
-        <p>Download all parts first if you want to keep copies.</p>
-        <label>
-          Type your email, {email}, to confirm
-          <input type="email" autocomplete="off" spellcheck={false} required value={typed} disabled={busy} onInput={(e) => setTyped(e.currentTarget.value)} data-testid="delete-email" />
-        </label>
-        {error && <p class="error" role="alert">{error}</p>}
-        <div class="card-actions">
-          <button type="button" class="btn" disabled={busy} onClick={onClose}>Cancel</button>
-          <button type="submit" class="btn danger filled" disabled={busy || !typed.trim()} data-testid="delete-confirm">{busy ? 'Deleting…' : 'Delete my account'}</button>
-        </div>
-      </form>
-    </dialog>
   );
 }

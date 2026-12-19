@@ -10,6 +10,7 @@ import m5 from "../migrations/0005_part_thumbnails.sql?raw";
 import m6 from "../migrations/0006_branding.sql?raw";
 import m7 from "../migrations/0007_version_session.sql?raw";
 import m8 from "../migrations/0008_workos.sql?raw";
+import m9 from "../migrations/0009_accounts.sql?raw";
 
 const ORIGIN = "https://cloud.portable.parts";
 const STAGING = "https://cloud-staging.portable.parts";
@@ -74,11 +75,57 @@ const fakePackage = (size: number, flags = 0x01) => {
 const upload = (cookie: string, bytes: Uint8Array, headers: Record<string, string> = {}, origin: string = ORIGIN) =>
 	call("/api/parts", { method: "POST", body: bytes, cookie, origin, headers: { "Content-Type": "application/octet-stream", "X-Title": encodeURIComponent("Flange <rev B>"), ...headers } });
 
+const migrate = async (sql: string) => {
+	const statements = sql.replace(/--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean);
+	await env.DB.batch(statements.map((s) => env.DB.prepare(s)));
+};
+
+/** A session token from before accounts (migration 0009), to check it still signs in afterwards. */
+const LEGACY_TOKEN = "ab".repeat(32);
+
 beforeAll(async () => {
-	for (const sql of [m1, m2, m3, m4, m5, m6, m7, m8]) {
-		const statements = sql.replace(/--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean);
-		await env.DB.batch(statements.map((s) => env.DB.prepare(s)));
-	}
+	for (const sql of [m1, m2, m3, m4, m5, m6, m7, m8]) await migrate(sql);
+	// Someone who signed up before accounts existed: a project, a part with two versions and a thumbnail, a session.
+	const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(LEGACY_TOKEN)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+	await env.DB.batch([
+		env.DB.prepare("INSERT INTO users (id, workos_id, email, name, plan, brand_json, created_at) VALUES ('Legacy0000000000000000', 'user_legacy', 'legacy@example.com', 'Lee Gacy', 'pro', '{\"title\":\"Lee Shop\"}', 1)"),
+		env.DB.prepare("INSERT INTO folders (id, owner_id, title, visibility, brand_json) VALUES ('LegacyFolder0000000000', 'Legacy0000000000000000', 'Old project', 'private', NULL)"),
+		env.DB.prepare("INSERT INTO parts (id, owner_id, title, visibility, current_version, bytes, created_at, updated_at, folder_id, content_key) VALUES ('LegacyPart000000000000', 'Legacy0000000000000000', 'Old part', 'public', 2, 300, 1, 2, 'LegacyFolder0000000000', 'ff')"),
+		env.DB.prepare("INSERT INTO versions (part_id, n, r2_key, bytes, sha256, pinned, created_at) VALUES ('LegacyPart000000000000', 1, 'parts/LegacyPart000000000000/v1.ppart', 200, 'aa', 1, 1), ('LegacyPart000000000000', 2, 'parts/LegacyPart000000000000/v2.ppart', 300, 'bb', 0, 2)"),
+		env.DB.prepare("INSERT INTO part_thumbnails (part_id, jpeg) VALUES ('LegacyPart000000000000', x'ffd8')"),
+		env.DB.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, 'Legacy0000000000000000', ?, ?)").bind(hash, Date.now(), Date.now() + 80 * 86_400_000),
+	]);
+	await migrate(m9);
+});
+
+/** The account a test login signed up with (its own Free account). */
+const accountOf = async (name: string) =>
+	(await env.DB.prepare("SELECT m.account_id FROM account_members m JOIN users u ON u.id = m.login_id WHERE u.workos_id = ? ORDER BY m.joined_at LIMIT 1").bind(`user_${name}`).first<{ account_id: string }>())!.account_id;
+const setPlan = async (name: string, plan: string) => env.DB.prepare("UPDATE accounts SET plan = ? WHERE id = ?").bind(plan, await accountOf(name)).run();
+
+describe("accounts migration (0009)", () => {
+	it("gives every existing user an account with the same ID, keeping parts, versions, projects, branding, plan and sessions", async () => {
+		const cookie = `pp_session=${LEGACY_TOKEN}`;
+		const me = await (await call("/api/me", { cookie })).json<Record<string, unknown>>();
+		expect(me).toMatchObject({
+			username: "Lee Gacy",
+			account: { id: "Legacy0000000000000000", name: "Lee Gacy", plan: "pro", role: "admin", seats: 1 },
+			plan: "pro", used: 500, brand: { title: "Lee Shop" },
+			accounts: [{ id: "Legacy0000000000000000", name: "Lee Gacy" }], invites: [],
+		});
+		const list = await (await call("/api/parts", { cookie })).json<{ parts: Record<string, unknown>[]; folders: { id: string }[] }>();
+		expect(list.parts).toMatchObject([{ id: "LegacyPart000000000000", title: "Old part", folderId: "LegacyFolder0000000000", hasThumbnail: true, mine: true }]);
+		expect(list.folders).toMatchObject([{ id: "LegacyFolder0000000000", title: "Old project" }]);
+		expect(await (await call("/api/parts/LegacyPart000000000000/versions", { cookie })).json()).toMatchObject({ current: 2, versions: [{ n: 2 }, { n: 1, kept: true }] });
+		expect(await env.DB.prepare("SELECT uploaded_by FROM parts WHERE id = 'LegacyPart000000000000'").first()).toEqual({ uploaded_by: "Legacy0000000000000000" });
+		// The link opens for anyone, as before.
+		expect(await (await call("/api/parts/LegacyPart000000000000")).json()).toMatchObject({ title: "Old part", mine: false });
+		// Foreign keys came through the rebuild: deleting a part still deletes its versions and thumbnail.
+		const fks = await env.DB.prepare("SELECT \"table\", \"on_delete\" FROM pragma_foreign_key_list('versions')").all();
+		expect(fks.results).toEqual([{ table: "parts", on_delete: "CASCADE" }]);
+		const partFks = (await env.DB.prepare("SELECT \"table\" FROM pragma_foreign_key_list('parts')").all<{ table: string }>()).results.map((r) => r.table).sort();
+		expect(partFks).toEqual(["accounts", "folders", "users"]);
+	});
 });
 
 describe("project folders", () => {
@@ -360,7 +407,7 @@ describe("parts", () => {
 		expect((await upload(c, fakePackage(50_000_001))).status).toBe(413);
 		expect((await call("/api/parts", { method: "POST", body: fakePackage(100) })).status).toBe(401);
 		// Pretend 999.99 MB is already stored: the next upload would pass the free 1 GB.
-		await env.DB.prepare("INSERT INTO parts (id, owner_id, title, bytes, created_at, updated_at) SELECT 'Fill000000000000000000', id, 'fill', 999990000, 0, 0 FROM users WHERE workos_id = 'user_limits1'").run();
+		await env.DB.prepare("INSERT INTO parts (id, owner_id, title, bytes, created_at, updated_at) VALUES ('Fill000000000000000000', ?, 'fill', 999990000, 0, 0)").bind(await accountOf("limits1")).run();
 		await env.DB.prepare("INSERT INTO versions (part_id, n, r2_key, bytes, sha256, created_at) VALUES ('Fill000000000000000000', 1, 'none', 999990000, '', 0)").run();
 		const over = await upload(c, fakePackage(20_000));
 		expect(over.status).toBe(413);
@@ -421,7 +468,7 @@ describe("share-link previews", () => {
 
 it("treats stored branding that doesn't parse as no branding", async () => {
 	const c = await signup("brokenbrand");
-	await env.DB.prepare("UPDATE users SET brand_json = '{not json' WHERE workos_id = 'user_brokenbrand'").run();
+	await env.DB.prepare("UPDATE accounts SET brand_json = '{not json' WHERE id = ?").bind(await accountOf("brokenbrand")).run();
 	const me = await call("/api/me", { cookie: c });
 	expect(me.status).toBe(200);
 	expect((await me.json<{ brand: unknown }>()).brand).toBeNull();
@@ -489,7 +536,7 @@ describe("saved versions and cleanup", () => {
 		// 13 saves in a row would trip the upload rate limit, which isn't under test here.
 		vi.spyOn(env.UPLOAD_LIMIT, "limit").mockResolvedValue({ success: true });
 		const owner = await signup("saverpro");
-		await env.DB.prepare("UPDATE users SET plan = 'pro' WHERE workos_id = 'user_saverpro'").run();
+		await setPlan("saverpro", "pro");
 		const { id } = await (await upload(owner, fakePackage(100))).json<{ id: string }>();
 		const keep = (n: number, on: boolean) => call(`/api/parts/${id}/versions/${n}/keep`, { method: "POST", cookie: owner, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep: on }) });
 		expect((await keep(1, true)).status).toBe(200);
@@ -513,7 +560,7 @@ describe("saved versions and cleanup", () => {
 
 	it("autosaves from one editing session update that session's version; a new session starts a new one", async () => {
 		const owner = await signup("autosaver");
-		await env.DB.prepare("UPDATE users SET plan = 'pro' WHERE workos_id = 'user_autosaver'").run();
+		await setPlan("autosaver", "pro");
 		const { id } = await (await upload(owner, fakePackage(100))).json<{ id: string }>();
 		const save = (bytes: Uint8Array, session: string) =>
 			call(`/api/parts/${id}`, { method: "PUT", body: bytes, cookie: owner, headers: { "Content-Type": "application/octet-stream", "X-Save-Session": session } });
@@ -603,5 +650,164 @@ describe("downloaded copies and account deletion", () => {
 		expect(await env.DB.prepare("SELECT id FROM users WHERE workos_id = 'user_leaver1'").first()).toBeNull();
 		// Other accounts are untouched.
 		expect((await call(`/api/parts/${kept.id}/package`, { cookie: other })).status).toBe(200);
+	});
+});
+
+describe("accounts, Team members and invitations", () => {
+	afterEach(() => vi.restoreAllMocks());
+	const send = (path: string, method: string, data: unknown, cookie: string) =>
+		call(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), cookie });
+	type Me = { account: { id: string; name: string; plan: string; role: string } | null; accounts: { id: string; name: string; role: string }[]; invites: { id: string; account: string }[]; limit: number };
+	const meOf = async (cookie: string) => (await call("/api/me", { cookie })).json<Me>();
+	const settings = async (cookie: string) => (await call("/api/account", { cookie })).json<{ members: { id: string; role: string; you: boolean }[]; invites: { id: string; email: string }[]; seats: number; link: unknown; limit: number }>();
+	const quiet = () => vi.spyOn(env.AUTH_LIMIT, "limit").mockResolvedValue({ success: true });
+
+	it("one login in several accounts: a Team account, switching, and parts that follow the current account", async () => {
+		quiet();
+		const ana = await signup("teamana");
+		const own = (await meOf(ana)).account!;
+		expect(own).toMatchObject({ plan: "free", role: "admin" });
+		const mine = await (await upload(ana, fakePackage(500))).json<{ id: string }>();
+
+		expect((await send("/api/accounts", "POST", { plan: "team", name: "", seats: 3 }, ana)).status).toBe(400);
+		expect((await send("/api/accounts", "POST", { plan: "team", name: "Acme", seats: 11 }, ana)).status).toBe(400);
+		expect((await send("/api/accounts", "POST", { plan: "free" }, ana)).status).toBe(409); // already has one
+		const team = await (await send("/api/accounts", "POST", { plan: "team", name: " Acme Machining ", seats: 3 }, ana)).json<{ id: string }>();
+		// Creating it switches to it: 3 seats × 1 GB, no parts yet.
+		const now = await meOf(ana);
+		expect(now.account).toMatchObject({ id: team.id, name: "Acme Machining", plan: "team", role: "admin" });
+		expect(now.limit).toBe(3_000_000_000);
+		expect(now.accounts.map((a) => a.id)).toEqual([team.id, own.id]);
+		expect((await (await call("/api/parts", { cookie: ana })).json<{ parts: unknown[] }>()).parts).toEqual([]);
+		expect((await call(`/api/parts/${mine.id}`, { method: "DELETE", cookie: ana })).status).toBe(404);
+		const teamPart = await (await upload(ana, fakePackage(600))).json<{ id: string }>();
+		expect((await (await call("/api/parts", { cookie: ana })).json<{ parts: { id: string; uploadedBy: string }[] }>()).parts).toMatchObject([{ id: teamPart.id, uploadedBy: "teamana" }]);
+		// Team during the preview: the Free plan's 90-day deletion.
+		expect((await (await call(`/api/parts/${teamPart.id}`, { cookie: ana })).json<{ expiresAt: number }>()).expiresAt).toBeGreaterThan(Date.now());
+
+		expect((await send("/api/account/switch", "POST", { id: "Nope000000000000000000" }, ana)).status).toBe(404);
+		expect((await send("/api/account/switch", "POST", { id: own.id }, ana)).status).toBe(200);
+		expect((await (await call("/api/parts", { cookie: ana })).json<{ parts: { id: string }[] }>()).parts.map((p) => p.id)).toEqual([mine.id]);
+		// The next sign-in starts in the account used last, and goes to the chooser (several accounts).
+		await send("/api/account/switch", "POST", { id: team.id }, ana);
+		const again = await signIn("teamana");
+		expect(again.headers.get("Location")).toBe("/accounts");
+		expect((await meOf(sessionOf(again))).account?.id).toBe(team.id);
+	});
+
+	it("invites by email and by link, within the seats; members work on parts, admins manage the account", async () => {
+		quiet();
+		const boss = await signup("teamboss");
+		const team = await (await send("/api/accounts", "POST", { plan: "team", name: "Shop", seats: 3 }, boss)).json<{ id: string }>();
+		const ben = await signup("teamben");
+		const cy = await signup("teamcy");
+		const dee = await signup("teamdee");
+
+		// By email: the invitation shows at the next sign-in and on /api/me.
+		expect((await send("/api/account/invites", "POST", { email: "nope" }, boss)).status).toBe(400);
+		expect((await send("/api/account/invites", "POST", { email: "teamboss@example.com" }, boss)).status).toBe(409);
+		expect((await send("/api/account/invites", "POST", { email: " TeamBen@Example.com " }, boss)).status).toBe(201);
+		expect((await signIn("teamben")).headers.get("Location")).toBe("/accounts");
+		const invite = (await meOf(ben)).invites[0];
+		expect(invite).toMatchObject({ account: "Shop", invitedBy: "teamboss" });
+		expect((await call(`/api/invites/${invite.id}/accept`, { method: "POST", cookie: cy })).status).toBe(404); // someone else's
+		expect(await (await call(`/api/invites/${invite.id}/accept`, { method: "POST", cookie: ben })).json()).toEqual({ id: team.id });
+		expect((await meOf(ben)).account).toMatchObject({ id: team.id, role: "member" });
+
+		// By link: shown once, joins straight in; the preview works signed out.
+		expect((await call("/api/account/link", { method: "POST", cookie: ben })).status).toBe(403); // members can't
+		const { link } = await (await call("/api/account/link", { method: "POST", cookie: boss })).json<{ link: string }>();
+		const token = new URL(link).hash.slice(1);
+		expect(link).toBe(`${ORIGIN}/join#${token}`);
+		expect(await (await post("/api/join/preview", { token })).json()).toEqual({ account: "Shop", member: false });
+		expect((await post("/api/join", { token }, cy)).status).toBe(200);
+		// Seats: 3 taken (boss, ben, cy). An email invitation or the link can't add a fourth.
+		expect((await send("/api/account/invites", "POST", { email: "teamdee@example.com" }, boss)).status).toBe(409);
+		expect((await post("/api/join", { token }, dee)).status).toBe(409);
+		expect((await send("/api/account", "PATCH", { seats: 2 }, boss)).status).toBe(409);
+		expect((await send("/api/account", "PATCH", { seats: 4 }, ben)).status).toBe(403);
+		expect((await settings(boss))).toMatchObject({ seats: 3, limit: 3_000_000_000 });
+		expect((await send("/api/account", "PATCH", { seats: 4, name: "Shop B" }, boss)).status).toBe(200);
+		expect((await post("/api/join", { token }, dee)).status).toBe(200);
+		// Turning the link off stops it.
+		await call("/api/account/link", { method: "DELETE", cookie: boss });
+		expect((await post("/api/join/preview", { token })).status).toBe(404);
+
+		// A member edits and deletes any of the account's parts, but can't change branding or manage people.
+		const part = await (await upload(boss, fakePackage(500))).json<{ id: string }>();
+		expect((await send(`/api/parts/${part.id}`, "PATCH", { title: "Renamed by Ben" }, ben)).status).toBe(200);
+		expect((await send("/api/branding", "PATCH", { brand: { title: "X" } }, ben)).status).toBe(403);
+		const members = (await settings(boss)).members;
+		const benId = members.find((m) => !m.you && m.role === "member")!.id;
+		expect((await send(`/api/account/members/${benId}`, "PATCH", { role: "admin" }, ben)).status).toBe(403);
+		expect((await call(`/api/parts/${part.id}`, { method: "DELETE", cookie: ben })).status).toBe(200);
+
+		// Roles: an account keeps at least one admin.
+		const bossId = members.find((m) => m.you)!.id;
+		expect((await send(`/api/account/members/${bossId}`, "PATCH", { role: "member" }, boss)).status).toBe(409);
+		expect((await send(`/api/account/members/${benId}`, "PATCH", { role: "admin" }, boss)).status).toBe(200);
+		expect((await send(`/api/account/members/${bossId}`, "PATCH", { role: "member" }, boss)).status).toBe(200);
+		expect((await send(`/api/account/members/${benId}`, "PATCH", { role: "member" }, ben)).status).toBe(409);
+
+		// Removing someone: their session no longer reaches the account.
+		const cyId = (await settings(ben)).members.find((m) => m.id !== bossId && m.id !== benId)!.id;
+		expect((await call(`/api/account/members/${cyId}`, { method: "DELETE", cookie: boss })).status).toBe(403); // boss is a member now
+		expect((await call(`/api/account/members/${cyId}`, { method: "DELETE", cookie: ben })).status).toBe(200);
+		expect((await meOf(cy)).account).toBeNull();
+		expect((await call("/api/parts", { cookie: cy })).status).toBe(409);
+	});
+
+	it("leaving hands the account to the earliest member when the last admin goes; the last member deletes it instead", async () => {
+		quiet();
+		const ada = await signup("leaveada");
+		const team = await (await send("/api/accounts", "POST", { plan: "team", name: "Pair", seats: 2 }, ada)).json<{ id: string }>();
+		const bo = await signup("leavebo");
+		const { link } = await (await call("/api/account/link", { method: "POST", cookie: ada })).json<{ link: string }>();
+		await post("/api/join", { token: new URL(link).hash.slice(1) }, bo);
+		const left = await call("/api/account/leave", { method: "POST", cookie: ada });
+		expect(await left.json()).toEqual({ next: await accountOf("leaveada") });
+		expect((await meOf(bo)).account).toMatchObject({ id: team.id, role: "admin" });
+		expect((await call("/api/account/leave", { method: "POST", cookie: bo })).status).toBe(409);
+		const part = await (await upload(bo, fakePackage(400))).json<{ id: string }>();
+		expect((await send("/api/account", "DELETE", { name: "Wrong" }, bo)).status).toBe(403);
+		const gone = await send("/api/account", "DELETE", { name: " pair " }, bo);
+		expect(await gone.json()).toEqual({ next: await accountOf("leavebo") });
+		expect((await env.FILES.list({ prefix: `parts/${part.id}/` })).objects).toEqual([]);
+		expect(await env.DB.prepare("SELECT id FROM accounts WHERE id = ?").bind(team.id).first()).toBeNull();
+	});
+
+	it("Free and Pro accounts have one seat; deleting a login keeps shared accounts and deletes ones left empty", async () => {
+		quiet();
+		const solo = await signup("solofree");
+		expect((await send("/api/account/invites", "POST", { email: "x@example.com" }, solo)).status).toBe(400);
+		expect((await call("/api/account/link", { method: "POST", cookie: solo })).status).toBe(400);
+		expect((await send("/api/account", "PATCH", { seats: 3 }, solo)).status).toBe(400);
+		await setPlan("solofree", "pro");
+		expect((await send("/api/account/invites", "POST", { email: "x@example.com" }, solo)).status).toBe(400);
+
+		const kim = await signup("delkim");
+		const team = await (await send("/api/accounts", "POST", { plan: "team", name: "Kim & Lou", seats: 2 }, kim)).json<{ id: string }>();
+		const lou = await signup("dellou");
+		const { link } = await (await call("/api/account/link", { method: "POST", cookie: kim })).json<{ link: string }>();
+		await post("/api/join", { token: new URL(link).hash.slice(1) }, lou);
+		const shared = await (await upload(kim, fakePackage(400))).json<{ id: string }>();
+		const kimOwn = await accountOf("delkim");
+		const done = await call("/api/me", { method: "DELETE", cookie: kim, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "delkim@example.com" }) });
+		expect(done.status).toBe(200);
+		// Kim's own account went with the login; the Team account stays with Lou as its admin, parts and all.
+		expect(await env.DB.prepare("SELECT id FROM accounts WHERE id = ?").bind(kimOwn).first()).toBeNull();
+		expect((await meOf(lou)).account).toMatchObject({ id: team.id, role: "admin" });
+		expect((await (await call("/api/parts", { cookie: lou })).json<{ parts: { id: string; uploadedBy: string | null }[] }>()).parts).toMatchObject([{ id: shared.id, uploadedBy: null }]);
+	});
+
+	it("with no account left, sign-in goes to the chooser, which can make a Free account again", async () => {
+		quiet();
+		const nia = await signup("nomore");
+		await send("/api/account", "DELETE", { name: "nomore" }, nia);
+		expect((await meOf(nia))).toMatchObject({ account: null, accounts: [] });
+		expect((await call("/api/parts", { cookie: nia })).status).toBe(409);
+		expect((await signIn("nomore")).headers.get("Location")).toBe("/accounts");
+		expect((await send("/api/accounts", "POST", { plan: "free" }, nia)).status).toBe(201);
+		expect((await meOf(nia)).account).toMatchObject({ name: "nomore", plan: "free" });
 	});
 });

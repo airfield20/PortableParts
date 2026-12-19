@@ -2,6 +2,8 @@
  * Portable Parts Cloud's Pages site (dist-cloud-site/), from the cloud build (vite --mode cloud):
  *   index.html     My parts           (cloud-web/index.html)
  *   login.html     sign in / sign up  (cloud-web/login.html; /signup is rewritten to it)
+ *   accounts.html  Which account? and invite links (cloud-web/accounts.html; /join is rewritten to it)
+ *   settings.html  Account settings   (cloud-web/settings.html)
  *   viewer.html    the viewer, served for every /p/<id> (the app's index.html)
  *   assets/        shared code, the codec and STEP engine
  *   _redirects, _headers  Pages routing and headers
@@ -27,12 +29,12 @@ for (const f of ['logo.webp', 'favicon.ico', 'icon-192.png', 'apple-touch-icon.p
 cpSync(join(root, 'site-src/assets/favicon.ico'), join(out, 'favicon.ico'));
 renameSync(join(out, 'index.html'), join(out, 'viewer.html'));
 renameSync(join(out, 'cloud-web', 'index.html'), join(out, 'index.html'));
-renameSync(join(out, 'cloud-web', 'login.html'), join(out, 'login.html'));
+for (const page of ['login', 'accounts', 'settings']) renameSync(join(out, 'cloud-web', `${page}.html`), join(out, `${page}.html`));
 rmSync(join(out, 'cloud-web'), { recursive: true, force: true });
 
 writeFileSync(
   join(out, '_redirects'),
-  ['# Every part link opens the viewer; it fetches the part from /api/parts/<id>/package.', '/p/*     /viewer   200', '/signup  /login    200', ''].join('\n'),
+  ['# Every part link opens the viewer; it fetches the part from /api/parts/<id>/package.', '/p/*     /viewer   200', '/signup  /login    200', '/join    /accounts 200', ''].join('\n'),
 );
 
 // Analytics (owner): allowed on the cloud's own screens, never on anything that shows a part.
@@ -55,6 +57,13 @@ writeFileSync(
     `  Content-Security-Policy: ${SERVICE_CSP}`,
     '/signup',
     `  Content-Security-Policy: ${SERVICE_CSP}`,
+    '/accounts',
+    `  Content-Security-Policy: ${SERVICE_CSP}`,
+    '/join',
+    `  Content-Security-Policy: ${SERVICE_CSP}`,
+    '# Account settings downloads every part, packing linked HTTPS attachments like My parts.',
+    '/settings',
+    `  Content-Security-Policy: ${PARTS_CSP}`,
     '# The viewer: no analytics or other injected scripts (no-transform), and never cached as a page.',
     '/p/*',
     '  Cache-Control: no-store, no-transform',

@@ -14,6 +14,9 @@ import type { Page, Route } from '@playwright/test';
 import { expect, openApp, openStep, SINGLE_FILE_URL, TEST_FILES, test } from './fixtures';
 
 const CLOUD = 'https://cloud.test';
+/** /api/me's account fields (owner, 2026-12-19): a login using its own Free account. */
+const OWN = { id: 'A'.repeat(22), name: 'Ana Lima', plan: 'free', role: 'admin' };
+const ACCOUNT = { account: { ...OWN, seats: 1 }, accounts: [OWN], invites: [] };
 const PAGE_ORIGIN = 'http://127.0.0.1:4174';
 const PART_ID = 'AbCdEfGhIjKlMnOpQrStUv';
 
@@ -38,7 +41,7 @@ async function mockCloud(page: Page, signedIn: boolean): Promise<{ uploads: Uplo
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.pathname === '/api/me') {
       return signedIn
-        ? route.fulfill({ status: 200, headers: cors, json: { signedIn: true, username: 'ana', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: { title: 'Default workshop', theme: { id: 'blueprint' } } } })
+        ? route.fulfill({ status: 200, headers: cors, json: { signedIn: true, ...ACCOUNT, username: 'ana', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: { title: 'Default workshop', theme: { id: 'blueprint' } } } })
         : route.fulfill({ status: 401, headers: cors, json: { signedIn: false } });
     }
     if (url.pathname === '/api/parts/lookup') {
@@ -116,7 +119,7 @@ test('the owner\'s edits to a Cloud part autosave under the same link; the tab r
   await context.route(`${origin}/**`, (route) => {
     const req = route.request();
     const { pathname } = new URL(req.url());
-    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, username: 'ana', plan: 'free', used: 1000, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
+    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, ...ACCOUNT, username: 'ana', plan: 'free', used: 1000, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
     if (pathname === `/api/parts/${PART_ID}` && req.method() === 'PUT') {
       saves.push({ body: req.postDataBuffer() ?? Buffer.alloc(0), headers: req.headers() });
       return route.fulfill({ json: { id: PART_ID, version: 2, link: `${origin}/p/${PART_ID}?v=1` } });
@@ -159,7 +162,7 @@ test('the owner\'s edits to a Cloud part autosave under the same link; the tab r
   expect((form.get('thumbnail') as File).type).toBe('image/jpeg');
 });
 
-test('My parts searches and sorts, downloads all parts as a zip, and deletes the account', async ({ page, context }, testInfo) => {
+test('My parts searches and sorts; Account settings downloads all parts as a zip and deletes the login', async ({ page, context }, testInfo) => {
   const site = resolve('dist-cloud-site');
   test.skip(!existsSync(resolve(site, 'viewer.html')), 'Build the Cloud screens with npm run build:cloud first.');
   test.setTimeout(120_000);
@@ -182,13 +185,14 @@ test('My parts searches and sorts, downloads all parts as a zip, and deletes the
       deleted = true;
       return route.fulfill({ json: { ok: true } });
     }
-    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 13000, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
+    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, ...ACCOUNT, username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 13000, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
     if (pathname === '/api/parts') return route.fulfill({ json: { parts, folders, used: 13000, limit: 1e9 } });
+    if (pathname === '/api/account') return route.fulfill({ json: { ...ACCOUNT.account, minSeats: 2, maxSeats: 10, used: 13000, limit: 1e9, brand: null, members: [{ id: OWN.id, name: 'Ana Lima', email: 'ana@example.com', role: 'admin', joinedAt: 1, you: true }], invites: [], link: null } });
     const m = /^\/api\/parts\/(\w{22})(\/package)?$/.exec(pathname);
     if (m && m[2]) return route.fulfill({ body: cube });
     if (m) return route.fulfill({ json: { ...parts.find((p) => p.id === m[1]), sha: 'c'.repeat(64) } });
     if (pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: {} });
-    const file = pathname === '/' ? 'index.html' : pathname === '/login' ? 'login.html' : pathname.startsWith('/p/') || pathname === '/viewer' ? 'viewer.html' : pathname.slice(1);
+    const file = pathname === '/' ? 'index.html' : pathname.startsWith('/p/') || pathname === '/viewer' ? 'viewer.html' : /^\/(login|settings|accounts)$/.test(pathname) ? pathname.slice(1) + '.html' : pathname.slice(1);
     return route.fulfill({ path: resolve(site, file) });
   });
   await page.goto(origin + '/');
@@ -223,7 +227,11 @@ test('My parts searches and sorts, downloads all parts as a zip, and deletes the
   await expect(page.getByTestId('no-match')).toBeVisible();
   await page.getByTestId('parts-search').fill('');
 
-  // Download all parts: a zip with a folder per project; each copy remembers its Cloud link and version.
+  // Account settings, from the side card: download all parts, a zip with a folder per project.
+  await page.getByTestId('settings-card').click();
+  await page.waitForURL(origin + '/settings');
+  await expect(page.getByTestId('settings-account')).toContainText('Free plan');
+  await expect(page.getByTestId('settings-members')).toHaveCount(0); // Free: no members section
   const waiting = page.waitForEvent('download');
   await page.getByTestId('download-all').click();
   const zipPath = testInfo.outputPath('all.zip');
@@ -232,16 +240,15 @@ test('My parts searches and sorts, downloads all parts as a zip, and deletes the
   expect(Object.keys(listing).sort()).toEqual(['Axle.ppart.html', 'Bracket.ppart.html', 'Gearbox/Housing.ppart.html']);
   for (const size of Object.values(listing) as number[]) expect(size).toBeGreaterThan(1_000_000);
 
-  // Delete account: another email is refused; the account's email signs out to the sign-in page.
-  await expect(page.getByRole('region', { name: 'Account' })).toContainText('Ana Lima');
-  await expect(page.getByRole('region', { name: 'Account' })).toContainText('ana@example.com');
-  await page.getByTestId('delete-account').click();
+  // Delete my login: another email is refused; the login's email signs out to the sign-in page.
+  await expect(page.getByTestId('settings-login')).toContainText('ana@example.com');
+  await page.getByTestId('delete-login').click();
   await expect(page.getByRole('dialog')).toContainText('Type your email, ana@example.com, to confirm');
-  await page.getByTestId('delete-email').fill('someone@example.com');
-  await page.getByTestId('delete-confirm').click();
-  await expect(page.getByRole('alert')).toContainText("That email doesn't match this account.");
-  await page.getByTestId('delete-email').fill('ana@example.com');
-  await page.getByTestId('delete-confirm').click();
+  await page.getByTestId('confirm-typed').fill('someone@example.com');
+  await page.getByTestId('confirm-delete').click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText("That email doesn't match this account.");
+  await page.getByTestId('confirm-typed').fill('ana@example.com');
+  await page.getByTestId('confirm-delete').click();
   await page.waitForURL(origin + '/login');
   expect(deleted).toBe(true);
 });
@@ -269,7 +276,7 @@ test('sign-in and Create account go through WorkOS', async ({ page, context }) =
     }
     if (url.pathname === '/api/me') {
       return signedIn
-        ? route.fulfill({ json: { signedIn: true, username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } })
+        ? route.fulfill({ json: { signedIn: true, ...ACCOUNT, username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } })
         : route.fulfill({ status: 401, json: { signedIn: false } });
     }
     if (url.pathname === '/api/parts') return route.fulfill({ json: { parts: [], folders: [], used: 0, limit: 1e9 } });
@@ -300,7 +307,7 @@ test('sign-in and Create account go through WorkOS', async ({ page, context }) =
   await page.getByTestId('signup-continue').click();
   await page.waitForURL(origin + '/');
   expect(starts[1].body).toBe('signup=1');
-  await expect(page.locator('.who')).toHaveText('Ana Lima');
+  await expect(page.getByTestId('account-switcher')).toHaveText('Ana Lima');
 });
 
 test('My parts opens the author view and shares a complete viewer file from a legacy package', async ({ page, context, browser }, testInfo) => {
@@ -327,7 +334,7 @@ test('My parts opens the author view and shares a complete viewer file from a le
   const bytes = Buffer.concat([Buffer.from([1, 0]), deflateRawSync(container)]);
   await context.route(`${origin}/**`, (route) => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, username: 'ana', plan: 'free', used: 1000, limit: 1e9 } });
+    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, ...ACCOUNT, username: 'ana', plan: 'free', used: 1000, limit: 1e9 } });
     if (pathname === '/api/parts') return route.fulfill({ json: { parts: [part], folders: [] } });
     if (pathname === `/api/parts/${PART_ID}`) return route.fulfill({ json: part });
     if (pathname === `/api/parts/${PART_ID}/package`) return route.fulfill({ body: bytes });
@@ -363,6 +370,132 @@ test('My parts opens the author view and shares a complete viewer file from a le
   } finally {
     await offline.close();
   }
+});
+
+test('accounts: the chooser, the switcher, Account settings, a new Team account, and joining by link', async ({ page, context }) => {
+  const site = resolve('dist-cloud-site');
+  test.skip(!existsSync(resolve(site, 'accounts.html')), 'Build the Cloud screens with npm run build:cloud first.');
+  test.setTimeout(90_000);
+  const origin = 'https://cloud.portable.parts';
+  const id = (c: string) => c.repeat(22);
+  const TOKEN = 'T'.repeat(32);
+  type Acct = { id: string; name: string; plan: string; role: string; seats: number };
+  // The Worker, simulated: one login in two accounts, an invitation, and an invite link to a third.
+  const state = {
+    signedIn: true,
+    current: null as string | null,
+    accounts: [
+      { id: id('A'), name: 'Ana Lima', plan: 'free', role: 'admin', seats: 1 },
+      { id: id('B'), name: 'Acme Machining', plan: 'team', role: 'member', seats: 3 },
+    ] as Acct[],
+    invites: [{ id: id('I'), account: 'Bolt Works', invitedBy: 'Bo' }],
+    pending: [] as { id: string; email: string; expiresAt: number }[],
+    link: null as { expiresAt: number } | null,
+  };
+  const acct = () => state.accounts.find((a) => a.id === state.current) ?? null;
+  const list = (a: Acct) => ({ id: a.id, name: a.name, plan: a.plan, role: a.role });
+  const me = () => {
+    const a = acct();
+    const base = { signedIn: true, username: 'Ana Lima', email: 'ana@example.com', account: a, accounts: state.accounts.map(list), invites: state.invites };
+    return a ? { ...base, plan: a.plan, used: 2000, limit: a.seats * 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } : base;
+  };
+  const settings = () => {
+    const a = acct()!;
+    return { ...a, minSeats: 2, maxSeats: 10, used: 2000, limit: a.seats * 1e9, brand: null, link: state.link, invites: state.pending,
+      members: [{ id: id('L'), name: 'Ana Lima', email: 'ana@example.com', role: a.role, joinedAt: 1, you: true }] };
+  };
+  const use = (accountId: string) => { state.current = accountId; };
+  await context.route(`${origin}/**`, (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    const data = () => JSON.parse(req.postData() ?? '{}');
+    if (pathname === '/api/me') return state.signedIn ? route.fulfill({ json: me() }) : route.fulfill({ status: 401, json: { signedIn: false } });
+    if (pathname === '/api/account/switch') { use(data().id); return route.fulfill({ json: { id: data().id } }); }
+    if (pathname === '/api/parts') {
+      const team = acct()?.plan === 'team';
+      return route.fulfill({ json: { parts: team ? [{ id: id('P'), title: 'Spindle', visibility: 'private', mine: true, bytes: 2000, updatedAt: 1, expiresAt: Date.now() + 80 * 86_400_000, uploadedBy: 'Ben Ortiz' }] : [], folders: [], used: 2000, limit: 1e9, plan: acct()?.plan } });
+    }
+    if (pathname === '/api/account') return route.fulfill({ json: settings() });
+    if (pathname === '/api/accounts') {
+      const made = { id: id('N'), name: data().name, plan: 'team', role: 'admin', seats: data().seats };
+      state.accounts.push(made);
+      use(made.id);
+      return route.fulfill({ status: 201, json: { id: made.id } });
+    }
+    if (pathname === '/api/account/invites') { state.pending.push({ id: id('V'), email: data().email, expiresAt: Date.now() + 7 * 86_400_000 }); return route.fulfill({ status: 201, json: { id: id('V') } }); }
+    if (pathname === '/api/account/link') { state.link = { expiresAt: Date.now() + 7 * 86_400_000 }; return route.fulfill({ status: 201, json: { link: `${origin}/join#${'K'.repeat(32)}`, ...state.link } }); }
+    if (pathname === '/api/join/preview') return data().token === TOKEN ? route.fulfill({ json: { account: 'Gear Co', member: false } }) : route.fulfill({ status: 404, json: { error: 'This invite link has expired or was turned off. Ask for a new one.' } });
+    if (pathname === '/api/join') {
+      state.accounts.push({ id: id('G'), name: 'Gear Co', plan: 'team', role: 'member', seats: 4 });
+      use(id('G'));
+      return route.fulfill({ json: { id: id('G') } });
+    }
+    if (pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: { error: 'Not found.' } });
+    const file = pathname === '/' ? 'index.html' : pathname === '/join' ? 'accounts.html' : /^\/(login|settings|accounts)$/.test(pathname) ? pathname.slice(1) + '.html' : pathname.slice(1);
+    return route.fulfill({ path: resolve(site, file) });
+  });
+
+  // No account chosen yet: My parts sends you to Which account?, with the invitation on top.
+  await page.goto(origin + '/');
+  await page.waitForURL(origin + '/accounts');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Which account?');
+  await expect(page.getByTestId('invite')).toContainText('Bolt Works');
+  await expect(page.getByTestId('invite')).toContainText('Bo invited you');
+  await expect(page.getByTestId('choose-account')).toHaveText([/Ana Lima.*Free plan/, /Acme Machining.*Team plan · Member/]);
+  await page.getByTestId('choose-account').filter({ hasText: 'Acme Machining' }).click();
+  await page.waitForURL(origin + '/');
+
+  // My parts for the Team account: who uploaded each part, and the Team storage line.
+  const switcher = page.getByTestId('account-switcher');
+  await expect(switcher).toHaveText('Acme Machining');
+  await expect(page.getByTestId('uploaded-by')).toHaveText('Uploaded by Ben Ortiz');
+  await expect(page.getByRole('region', { name: 'Storage' })).toContainText('Team plan: 3 seats, 1 GB each during the preview.');
+
+  // The switcher: the accounts, Account settings, Sign out. Switching reloads My parts.
+  await switcher.click();
+  const menu = page.getByTestId('account-menu');
+  await expect(menu).toContainText('Signed in as ana@example.com');
+  await expect(menu.getByTestId('switch-account')).toHaveCount(2);
+  await expect(menu.getByTestId('sign-out')).toBeVisible();
+  await menu.getByTestId('switch-account').filter({ hasText: 'Ana Lima' }).click();
+  await expect(switcher).toHaveText('Ana Lima');
+  await expect(page.getByText('No parts yet')).toBeVisible();
+
+  // Account settings: create a Team account; its Members section invites by email and makes a link.
+  await switcher.click();
+  await page.getByTestId('open-settings').click();
+  await page.waitForURL(origin + '/settings');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Account settings');
+  await page.getByTestId('create-team').click();
+  await page.getByTestId('team-name').fill('Night Shift');
+  await page.getByTestId('team-seats').fill('4');
+  await page.getByTestId('team-create').click();
+  await expect(switcher).toHaveText('Night Shift');
+  const members = page.getByTestId('settings-members');
+  await expect(members).toContainText('1 of 4 seats in use');
+  await page.getByTestId('invite-email').fill('cy@example.com');
+  await page.getByTestId('invite-send').click();
+  await expect(members.getByTestId('pending-invite')).toContainText('cy@example.com');
+  await expect(members).toContainText('2 of 4 seats in use');
+  await page.getByTestId('make-link').click();
+  await expect(page.getByTestId('invite-link')).toHaveValue(`${origin}/join#${'K'.repeat(32)}`);
+
+  // An invite link opened signed out: sign in first, then it comes back to the question.
+  state.signedIn = false;
+  await page.goto(`${origin}/join#${TOKEN}`);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Join Gear Co?');
+  await page.getByTestId('join-signin').click();
+  await page.waitForURL(origin + '/login');
+  state.signedIn = true;
+  await page.goto(origin + '/');
+  await page.waitForURL(`${origin}/join#${TOKEN}`);
+  await page.getByTestId('join-confirm').click();
+  await page.waitForURL(origin + '/');
+  await expect(switcher).toHaveText('Gear Co');
+  // The link was used: My parts no longer sends you back to it.
+  await page.reload();
+  await expect(switcher).toHaveText('Gear Co');
+  await expect(page).toHaveURL(origin + '/');
 });
 
 test.describe('Portable Parts Cloud in the app', () => {

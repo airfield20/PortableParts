@@ -34,7 +34,8 @@ const FOLDERS = [
   { id: 'G'.repeat(22), key: 'g', title: 'Gearbox', brand: null },
   { id: 'R'.repeat(22), key: 'r', title: 'Robot arm', brand: null },
 ];
-const ME = { signedIn: true, username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null };
+const OWN = { id: 'A'.repeat(22), name: 'Ana Lima', plan: 'free', role: 'admin' };
+const ME = { signedIn: true, account: { ...OWN, seats: 1 }, accounts: [OWN], invites: [], username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 0, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null };
 
 // 1. Upload each sample through the app; keep the package and the thumbnail it sends.
 const made = [];

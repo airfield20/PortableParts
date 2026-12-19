@@ -2,17 +2,60 @@
 import { cloudOrigin } from './config';
 import type { Brand } from '../branding/brand';
 
-export interface CloudMe {
+export type CloudPlan = 'free' | 'pro' | 'team';
+export type CloudRole = 'admin' | 'member';
+
+/** One of the accounts a login is in (owner, 2026-12-19): a login is a person, an account owns parts. */
+export interface CloudAccount {
+  id: string;
+  name: string;
+  plan: CloudPlan;
+  role: CloudRole;
+}
+
+/** An invitation to the login's email, waiting for an answer. */
+export interface CloudInvite {
+  id: string;
+  account: string;
+  invitedBy: string | null;
+}
+
+/** The signed-in login: who it is, the account it's using (null until one is chosen), and the rest. */
+export interface CloudLogin {
   signedIn: true;
-  /** How the screens name the account: the name WorkOS gave, else the email. */
+  /** How the screens name the login: the name WorkOS gave, else the email. */
   username: string;
   email: string;
-  plan: 'free' | 'pro';
+  account: (CloudAccount & { seats: number }) | null;
+  accounts: CloudAccount[];
+  invites: CloudInvite[];
+}
+
+/** A login using an account: the account's plan, storage and default branding. */
+export interface CloudMe extends CloudLogin {
+  account: CloudAccount & { seats: number };
+  plan: CloudPlan;
   used: number;
   limit: number;
   maxPart: number;
   limits: { step: number; pdf: number; dxf: number; image: number };
   brand?: Brand | null;
+}
+
+export interface CloudSettings {
+  id: string;
+  name: string;
+  plan: CloudPlan;
+  role: CloudRole;
+  seats: number;
+  minSeats: number;
+  maxSeats: number;
+  used: number;
+  limit: number;
+  brand: Brand | null;
+  members: { id: string; name: string; email: string; role: CloudRole; joinedAt: number; you: boolean }[];
+  invites: { id: string; email: string; expiresAt: number }[];
+  link: { expiresAt: number } | null;
 }
 
 interface CloudEntry {
@@ -35,6 +78,8 @@ export interface CloudPart extends CloudEntry {
   updatedAt: number;
   expiresAt: number | null;
   mine: boolean;
+  /** In a Team account's list: who uploaded it (null once they've deleted their login). */
+  uploadedBy?: string | null;
   /** The project's branding, when the part is in a project with its own; it wins over the part's (owner). */
   brand?: Brand | null;
   folderTitle?: string;
@@ -78,20 +123,26 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const jsonInit = (method: string, data: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
 
-/** The signed-in user, or null (signed out, or the cloud can't be reached). */
-export async function me(): Promise<CloudMe | null> {
+/** The signed-in login, or null (signed out, or the cloud can't be reached). */
+export async function login(): Promise<CloudLogin | null> {
   try {
-    return await call<CloudMe>('/api/me');
+    return await call<CloudLogin>('/api/me');
   } catch {
     return null;
   }
+}
+
+/** The signed-in login with the account it's using, or null (signed out, no account chosen yet, or unreachable). */
+export async function me(): Promise<CloudMe | null> {
+  const m = await login();
+  return m?.account ? (m as CloudMe) : null;
 }
 
 // Signing in is a plain form post to /api/auth/start (cloud-web/login.tsx): the browser goes to WorkOS and back.
 export const logout = () => call<{ ok: true }>('/api/auth/logout', jsonInit('POST', {}));
 
 export const listParts = () =>
-  call<{ parts: CloudPart[]; folders: CloudFolder[]; used: number; limit: number; maxPart: number; limits: CloudMe['limits']; plan: 'free' | 'pro' }>('/api/parts');
+  call<{ parts: CloudPart[]; folders: CloudFolder[]; used: number; limit: number; maxPart: number; limits: CloudMe['limits']; plan: CloudPlan }>('/api/parts');
 
 export const cloudBranding = (folderId: string | null) =>
   call<{ brand: Brand | null }>('/api/branding' + (folderId ? '?folder=' + encodeURIComponent(folderId) : ''));
@@ -156,9 +207,27 @@ export function savePartVersion(id: string, bytes: Uint8Array, contentKey: strin
 }
 
 export interface CloudVersion { n: number; bytes: number; kept: boolean; createdAt: number; current: boolean }
-/** Delete the account and everything in it (owner, 2026-12-15); the password is asked again. */
-/** Deletes the account; the account's email confirms it. */
-export const deleteAccount = (email: string) => call<{ ok: true }>('/api/me', jsonInit('DELETE', { email }));
+/** Deletes the login (its email confirms it); accounts left with nobody in them are deleted too. */
+export const deleteLogin = (email: string) => call<{ ok: true }>('/api/me', jsonInit('DELETE', { email }));
+
+// Accounts, members and invitations (owner, 2026-12-19; cloud/src/accounts.ts).
+export const switchAccount = (id: string) => call<{ id: string }>('/api/account/switch', jsonInit('POST', { id }));
+export const createTeamAccount = (name: string, seats: number) => call<{ id: string }>('/api/accounts', jsonInit('POST', { plan: 'team', name, seats }));
+export const createFreeAccount = () => call<{ id: string }>('/api/accounts', jsonInit('POST', { plan: 'free' }));
+export const accountSettings = () => call<CloudSettings>('/api/account');
+export const editAccount = (settings: { name?: string; seats?: number }) => call<CloudSettings>('/api/account', jsonInit('PATCH', settings));
+/** Deletes the current account and its parts; its name confirms it. Answers the account now in use, if any. */
+export const deleteAccount = (name: string) => call<{ next: string | null }>('/api/account', jsonInit('DELETE', { name }));
+export const leaveAccount = () => call<{ next: string | null }>('/api/account/leave', jsonInit('POST', {}));
+export const setMemberRole = (id: string, role: CloudRole) => call<{ ok: true }>(`/api/account/members/${id}`, jsonInit('PATCH', { role }));
+export const removeMember = (id: string) => call<{ ok: true }>(`/api/account/members/${id}`, { method: 'DELETE' });
+export const inviteEmail = (email: string) => call<{ id: string }>('/api/account/invites', jsonInit('POST', { email }));
+export const cancelInvite = (id: string) => call<{ ok: true }>(`/api/account/invites/${id}`, { method: 'DELETE' });
+export const makeInviteLink = () => call<{ link: string; expiresAt: number }>('/api/account/link', jsonInit('POST', {}));
+export const turnOffInviteLink = () => call<{ ok: true }>('/api/account/link', { method: 'DELETE' });
+export const answerInvite = (id: string, accept: boolean) => call<{ id?: string }>(`/api/invites/${id}/${accept ? 'accept' : 'decline'}`, jsonInit('POST', {}));
+export const previewJoin = (token: string) => call<{ account: string; member: boolean }>('/api/join/preview', jsonInit('POST', { token }));
+export const joinWithLink = (token: string) => call<{ id: string }>('/api/join', jsonInit('POST', { token }));
 
 export const partVersions = (id: string) => call<{ current: number; keeps: number; versions: CloudVersion[] }>(`/api/parts/${id}/versions`);
 export const restoreVersion = (id: string, n: number) => call<{ id: string; version: number; link: string }>(`/api/parts/${id}/versions/${n}/restore`, { method: 'POST' });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { createFolder, deleteFolder, deletePart, editFolder, editPart, fetchPackage, keepVersion, partInfo, partVersions, restoreVersion, type CloudFolder, type CloudPart, type CloudVersion } from '../src/cloud/api';
+import { createFolder, deleteFolder, deletePart, editFolder, editPart, fetchPackage, keepVersion, partInfo, partVersions, restoreVersion, type CloudFolder, type CloudPart, type CloudPlan, type CloudVersion } from '../src/cloud/api';
 import { makeCloudPartUrl } from '../src/cloud/config';
 import type { Brand } from '../src/branding/brand';
 import { brandedCloudFragment, completeCloudFragment } from '../src/cloud/completeExport';
@@ -110,7 +110,7 @@ const SORTS: Record<PartsSort, (a: CloudPart, b: CloudPart) => number> = {
 export function PartsTable({ parts, folders, plan, onEdit, query = '', sort = 'updated' }: {
   parts: CloudPart[];
   folders: CloudFolder[];
-  plan: 'free' | 'pro';
+  plan: CloudPlan;
   onEdit: (editing: Editing) => void;
   /** Search (owner, 2026-12-15): parts whose name, or whose project's name, contains this. */
   query?: string;
@@ -169,6 +169,7 @@ export function PartsTable({ parts, folders, plan, onEdit, query = '', sort = 'u
             </span>
             <span>{part.title}</span>
           </a>
+          {plan === 'team' && part.uploadedBy !== undefined && <small class="uploaded-by" data-testid="uploaded-by">Uploaded by {part.uploadedBy ?? 'a former member'}</small>}
         </td>
         <td>
           <AccessTag visibility={visibility} />

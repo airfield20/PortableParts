@@ -292,7 +292,7 @@ export default defineConfig(({ mode, command }) => {
       rollupOptions: oneFile
         ? { output: { inlineDynamicImports: true } }
         : cloud
-          ? { input: { viewer: fileURLToPath(new URL('./index.html', import.meta.url)), parts: fileURLToPath(new URL('./cloud-web/index.html', import.meta.url)), login: fileURLToPath(new URL('./cloud-web/login.html', import.meta.url)) } }
+          ? { input: { viewer: fileURLToPath(new URL('./index.html', import.meta.url)), parts: fileURLToPath(new URL('./cloud-web/index.html', import.meta.url)), login: fileURLToPath(new URL('./cloud-web/login.html', import.meta.url)), accounts: fileURLToPath(new URL('./cloud-web/accounts.html', import.meta.url)), settings: fileURLToPath(new URL('./cloud-web/settings.html', import.meta.url)) } }
           : {},
       chunkSizeWarningLimit: 2000,
     },

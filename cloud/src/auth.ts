@@ -1,19 +1,37 @@
 /**
  * Sign-in (plan §6): WorkOS AuthKit proves who someone is (Google, Microsoft, GitHub or an email
  * code; src/workos.ts); this Worker keeps its own session. No passwords are stored anywhere.
- * Everything else asks "who is this user?" through currentUser().
+ *
+ * A login (the users table) is a person; an account owns parts (owner, 2026-12-19). One login can be
+ * in several accounts, and a session uses one of them. Everything else asks "who is this, and which
+ * account?" through currentSession().
  *
  * Sessions: a random token in an HttpOnly cookie; only its SHA-256 is stored. A session lasts
  * 90 days and renews while the account is in use, so people rarely go back through WorkOS
  * (WorkOS bills by users who sign in during a month).
  */
 
-export interface User {
+/** A person signed in through WorkOS. */
+export interface Login {
 	id: string;
 	email: string;
 	name: string | null;
-	plan: "free" | "pro";
+}
+
+/** The account a session is using, as seen by its login (the login's role in it). */
+export interface Account {
+	id: string;
+	name: string;
+	plan: "free" | "pro" | "team";
+	seats: number;
 	brand_json?: string | null;
+	role: "admin" | "member";
+}
+
+export interface Session {
+	login: Login;
+	/** Null when the session hasn't chosen one, or was removed from it. */
+	account: Account | null;
 }
 
 export const SESSION_COOKIE = "pp_session";
@@ -60,42 +78,75 @@ export function sameHex(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-/** How the screens name the account: the name WorkOS gave, else the email. */
-export function displayName(user: Pick<User, "name" | "email">): string {
-	return user.name || user.email;
+/** How the screens name a login: the name WorkOS gave, else the email. */
+export function displayName(login: Pick<Login, "name" | "email">): string {
+	return login.name || login.email;
 }
 
-/** The account for a WorkOS user: updated if it exists, else created (sign-ups are open, owner 2026-12-15). */
-export async function accountFor(
+/**
+ * The login for a WorkOS user: updated if it exists, else created with a Free account of its own
+ * (sign-ups are open, owner 2026-12-15).
+ */
+export async function loginFor(
 	db: D1Database,
 	who: { workosId: string; email: string; name: string | null },
-): Promise<{ user: User; created: boolean }> {
-	const found = await db.prepare("SELECT id, email, name, plan, brand_json FROM users WHERE workos_id = ?").bind(who.workosId).first<User>();
+): Promise<{ login: Login; created: boolean }> {
+	const found = await db.prepare("SELECT id, email, name FROM users WHERE workos_id = ?").bind(who.workosId).first<Login>();
 	if (found) {
 		if (found.email !== who.email || found.name !== who.name) {
 			await db.prepare("UPDATE users SET email = ?, name = ? WHERE id = ?").bind(who.email, who.name, found.id).run();
 		}
-		return { user: { ...found, email: who.email, name: who.name }, created: false };
+		return { login: { ...found, email: who.email, name: who.name }, created: false };
 	}
 	const id = randomId();
-	// Two first sign-ins racing for the same WorkOS user: the second keeps the first one's account.
+	const now = Date.now();
+	// Two first sign-ins racing for the same WorkOS user: the second keeps the first one's login.
 	const inserted = await db
 		.prepare("INSERT INTO users (id, workos_id, email, name, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workos_id) DO NOTHING")
-		.bind(id, who.workosId, who.email, who.name, Date.now())
+		.bind(id, who.workosId, who.email, who.name, now)
 		.run();
-	if (!inserted.meta.changes) return accountFor(db, who);
-	return { user: { id, email: who.email, name: who.name, plan: "free", brand_json: null }, created: true };
+	if (!inserted.meta.changes) return loginFor(db, who);
+	const login = { id, email: who.email, name: who.name };
+	await createAccount(db, login.id, displayName(login), "free", 1);
+	return { login, created: true };
 }
 
-/** Starts a session; returns the Set-Cookie header value. */
-export async function startSession(db: D1Database, userId: string): Promise<string> {
+/** A new account with this login as its admin; it becomes the login's last used account. */
+export async function createAccount(db: D1Database, loginId: string, name: string, plan: Account["plan"], seats: number): Promise<string> {
+	const id = randomId();
+	const now = Date.now();
+	await db.batch([
+		db.prepare("INSERT INTO accounts (id, name, plan, seats, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, name, plan, seats, now),
+		db.prepare("INSERT INTO account_members (account_id, login_id, role, joined_at) VALUES (?, ?, 'admin', ?)").bind(id, loginId, now),
+		db.prepare("UPDATE users SET last_account_id = ? WHERE id = ?").bind(id, loginId),
+	]);
+	return id;
+}
+
+/** The account a sign-in starts in: the last one used, else the first joined; null with none. */
+export async function startingAccount(db: D1Database, loginId: string): Promise<string | null> {
+	const row = await db.prepare(`
+		SELECT m.account_id FROM account_members m JOIN users u ON u.id = m.login_id
+		WHERE m.login_id = ? ORDER BY (m.account_id = u.last_account_id) DESC, m.joined_at LIMIT 1
+	`).bind(loginId).first<{ account_id: string }>();
+	return row?.account_id ?? null;
+}
+
+/** Starts a session in an account; returns the Set-Cookie header value. */
+export async function startSession(db: D1Database, loginId: string, accountId: string | null): Promise<string> {
 	const token = randomHex(32);
 	const now = Date.now();
 	await db
-		.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-		.bind(await sha256(token), userId, now, now + SESSION_DAYS * DAY)
+		.prepare("INSERT INTO sessions (token_hash, user_id, account_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+		.bind(await sha256(token), loginId, accountId, now, now + SESSION_DAYS * DAY)
 		.run();
 	return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_MAX_AGE}`;
+}
+
+/** The session's token hash, for changing which account it uses. */
+export async function sessionHash(request: Request): Promise<string | null> {
+	const token = cookieValue(request, SESSION_COOKIE);
+	return token && /^[0-9a-f]{64}$/.test(token) ? sha256(token) : null;
 }
 
 export function cookieValue(request: Request, name: string): string | null {
@@ -107,24 +158,30 @@ export function cookieValue(request: Request, name: string): string | null {
 	return null;
 }
 
-/** The signed-in user, or null. The single "who is this user?" question for the whole Worker. */
-export async function currentUser(request: Request, db: D1Database): Promise<User | null> {
-	const token = cookieValue(request, SESSION_COOKIE);
-	if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
+/** The signed-in login and its current account, or null. The single "who is this?" question for the whole Worker. */
+export async function currentSession(request: Request, db: D1Database): Promise<Session | null> {
+	const tokenHash = await sessionHash(request);
+	if (!tokenHash) return null;
 	const now = Date.now();
-	const tokenHash = await sha256(token);
+	// The account only counts while the login is still a member of it.
 	const row = await db
-		.prepare(
-			"SELECT u.id, u.email, u.name, u.plan, u.brand_json, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
-		)
+		.prepare(`
+			SELECT u.id, u.email, u.name, s.expires_at, a.id AS account_id, a.name AS account_name, a.plan, a.seats, a.brand_json, m.role
+			FROM sessions s JOIN users u ON u.id = s.user_id
+			LEFT JOIN account_members m ON m.account_id = s.account_id AND m.login_id = u.id
+			LEFT JOIN accounts a ON a.id = m.account_id
+			WHERE s.token_hash = ? AND s.expires_at > ?
+		`)
 		.bind(tokenHash, now)
-		.first<User & { expires_at: number }>();
+		.first<Login & { expires_at: number; account_id: string | null; account_name: string; plan: Account["plan"]; seats: number; brand_json: string | null; role: Account["role"] }>();
 	if (!row) return null;
 	if (row.expires_at - now < RENEW_BELOW_DAYS * DAY) {
 		await db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(now + SESSION_DAYS * DAY, tokenHash).run();
 	}
-	const { expires_at: _, ...user } = row;
-	return user;
+	return {
+		login: { id: row.id, email: row.email, name: row.name },
+		account: row.account_id ? { id: row.account_id, name: row.account_name, plan: row.plan, seats: row.seats, brand_json: row.brand_json, role: row.role } : null,
+	};
 }
 
 /** Ends the session; returns the Set-Cookie header that clears it. */
