@@ -28,7 +28,7 @@ import { currentGeometry } from '../tools/current';
 import { DisplayMenu } from './DisplayMenu';
 import { SectionControl, sectionFromPick } from './Section';
 import { ChangedBanner, FilesButton, FilesPanelHost } from './FilesPanel';
-import { CloudButton } from './Cloud';
+import { CloudButton, MyPartsButton } from './Cloud';
 import { SharePanel } from './SharePanel';
 import { AuthorPanel, CalloutEditor, CalloutStrip, NotepadBox, ViewsMenu, calloutLabel, calloutName } from './Callouts';
 import { pickSource, viewerRef as sharedViewerRef } from './viewerRef';
@@ -337,6 +337,7 @@ function TopBar({ onPick, onShare }: { onPick: () => void; onShare: () => void }
   }, [title, brandTitle]);
   return (
     <header class="topbar">
+      <MyPartsButton />
       <BrandArea />
       <div class="doc-title" data-testid="doc-title" title={title}>
         {title}

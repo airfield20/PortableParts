@@ -10,7 +10,7 @@ import { store, useStore } from '../store/store';
 import { fileContent, modelContent } from '../store/content';
 import type { StepModel } from '../importers/stepModel';
 import type { ThumbnailSource } from '../cloud/thumbnail';
-import { cloudDraft, cloudOrigin, CLOUD_URL } from '../cloud/config';
+import { cloudDraft, cloudOrigin, CLOUD_URL, onCloudSite } from '../cloud/config';
 import { cloudBranding, me, lookup, uploadPackage, savePartVersion, CloudError, type CloudMe } from '../cloud/api';
 import { openCloudPart } from '../cloud/current';
 import { manifestJson } from '../codec/codec';
@@ -226,6 +226,21 @@ export function CloudButton() {
       </button>
       {dialog}
     </>
+  );
+}
+
+/**
+ * Back to My parts (owner, 2026-12-19): beside the logo when the signed-in owner has their own Cloud part
+ * open. The logo itself stays as it is, since it can be a customer's branding.
+ */
+export function MyPartsButton() {
+  useStore((s) => s.manifest.title); // the part's details arrive with its package
+  if (!onCloudSite() || !openCloudPart()?.mine) return null;
+  return (
+    <a class="btn my-parts-btn" href="/" title="Back to My parts" aria-label="Back to My parts" data-testid="my-parts">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 18 9 12l6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      <span class="btn-label">My parts</span>
+    </a>
   );
 }
 

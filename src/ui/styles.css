@@ -4070,3 +4070,10 @@ html.gloves .section-row .btn {
 .share-grid > .share-tile:last-child:nth-child(odd) {
   grid-column: 1 / -1;
 }
+
+/* Back to My parts, beside the logo on the owner's own Cloud part (owner, 2026-12-19). */
+.my-parts-btn { flex: none; gap: 4px; padding-left: 8px; text-decoration: none; }
+@media (max-width: 760px) {
+  .my-parts-btn { min-height: var(--touch); width: var(--touch); padding: 0; justify-content: center; }
+  .my-parts-btn .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

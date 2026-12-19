@@ -156,6 +156,9 @@ export const editPart = (id: string, settings: Pick<CloudPart, 'title' | 'visibi
   call<CloudPart>(`/api/parts/${id}`, jsonInit('PATCH', settings));
 export const deletePart = (id: string) => call<{ ok: true }>(`/api/parts/${id}`, { method: 'DELETE' });
 export const partInfo = (id: string) => call<CloudPart>(`/api/parts/${id}`);
+/** Move (keep false: same links) or copy (keep true: new links) a part or project to another of my accounts. */
+export const transferEntry = (kind: 'part' | 'folder', id: string, to: string, keep: boolean) =>
+  call<{ id: string; account: string }>(`/api/${kind === 'part' ? 'parts' : 'folders'}/${id}/transfer`, jsonInit('POST', { to, keep }));
 
 /** Is content with this key already in my cloud? */
 export async function lookup(key: string): Promise<{ id: string; link: string } | null> {

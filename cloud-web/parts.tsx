@@ -218,6 +218,7 @@ function PartsPage() {
           editing={editing}
           folders={folders}
           accountBrand={user.brand ?? null}
+          otherAccounts={user.accounts.filter((a) => a.id !== user.account.id)}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);

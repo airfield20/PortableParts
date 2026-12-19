@@ -812,3 +812,68 @@ describe("accounts, Team members and invitations", () => {
 		expect((await meOf(nia)).account).toMatchObject({ name: "nomore", plan: "free" });
 	});
 });
+
+describe("moving and copying to another account", () => {
+	afterEach(() => vi.restoreAllMocks());
+	const send = (path: string, data: unknown, cookie: string) =>
+		call(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), cookie });
+	const ids = async (cookie: string) => (await (await call("/api/parts", { cookie })).json<{ parts: { id: string; folderId: string | null }[]; folders: { id: string; title: string }[] }>());
+	const sw = (id: string, cookie: string) => send("/api/account/switch", { id }, cookie);
+
+	it("moves a part to a Team account and back, keeping its link and versions; copies give a new link", async () => {
+		vi.spyOn(env.AUTH_LIMIT, "limit").mockResolvedValue({ success: true });
+		const me = await signup("mover");
+		const own = await accountOf("mover");
+		const team = (await (await send("/api/accounts", { plan: "team", name: "Movers", seats: 2 }, me)).json<{ id: string }>()).id;
+		await sw(own, me);
+		const part = await (await upload(me, fakePackage(700), { "X-Visibility": "public" })).json<{ id: string }>();
+		const stranger = await signup("notmover");
+		expect((await send(`/api/parts/${part.id}/transfer`, { to: team }, stranger)).status).toBe(404); // not their part
+		expect((await send(`/api/parts/${part.id}/transfer`, { to: await accountOf("notmover") }, me)).status).toBe(404); // not my account
+		expect((await send(`/api/parts/${part.id}/transfer`, { to: own }, me)).status).toBe(400);
+
+		// Move: gone from here, there under the same link, still public.
+		expect((await send(`/api/parts/${part.id}/transfer`, { to: team, keep: false }, me)).status).toBe(200);
+		expect((await ids(me)).parts).toEqual([]);
+		expect((await call(`/api/parts/${part.id}/package`)).status).toBe(200);
+		await sw(team, me);
+		expect((await ids(me)).parts.map((p) => p.id)).toEqual([part.id]);
+
+		// Copy back: a new link in the personal account; the Team keeps its part.
+		const copied = await send(`/api/parts/${part.id}/transfer`, { to: own, keep: true }, me);
+		expect(copied.status).toBe(201);
+		const copy = (await copied.json<{ id: string }>()).id;
+		expect(copy).not.toBe(part.id);
+		expect((await ids(me)).parts.map((p) => p.id)).toEqual([part.id]);
+		expect((await (await call(`/api/parts/${copy}/package`)).arrayBuffer()).byteLength).toBe(700);
+		await sw(own, me);
+		expect((await ids(me)).parts.map((p) => p.id)).toEqual([copy]);
+	});
+
+	it("moves or copies a whole project; refuses what the other account can't hold", async () => {
+		vi.spyOn(env.AUTH_LIMIT, "limit").mockResolvedValue({ success: true });
+		const me = await signup("projmover");
+		const own = await accountOf("projmover");
+		const team = (await (await send("/api/accounts", { plan: "team", name: "Proj Team", seats: 2 }, me)).json<{ id: string }>()).id;
+		await sw(own, me);
+		const folder = await (await post("/api/folders", { title: "Gearbox" }, me)).json<{ id: string }>();
+		const a = await (await upload(me, fakePackage(300), { "X-Folder-Id": folder.id })).json<{ id: string }>();
+		const b = await (await upload(me, fakePackage(400), { "X-Folder-Id": folder.id })).json<{ id: string }>();
+
+		const copied = await (await send(`/api/folders/${folder.id}/transfer`, { to: team, keep: true }, me)).json<{ id: string }>();
+		expect((await ids(me)).parts.length).toBe(2);
+		expect(await (await send(`/api/folders/${folder.id}/transfer`, { to: team }, me)).json()).toEqual({ id: folder.id, account: team });
+		expect(await ids(me)).toMatchObject({ parts: [], folders: [] });
+		await sw(team, me);
+		const there = await ids(me);
+		expect(there.folders.map((f) => f.title)).toEqual(["Gearbox", "Gearbox"]);
+		expect(there.parts.filter((p) => p.folderId === folder.id).map((p) => p.id).sort()).toEqual([a.id, b.id].sort());
+		expect(there.parts.filter((p) => p.folderId === copied.id)).toHaveLength(2);
+
+		// The personal Free account can't take a part over its 50 MB limit.
+		await env.DB.prepare("UPDATE parts SET bytes = 60000000 WHERE id = ?").bind(a.id).run();
+		const refused = await send(`/api/parts/${a.id}/transfer`, { to: own }, me);
+		expect(refused.status).toBe(413);
+		expect((await refused.json<{ error: string }>()).error).toContain("50 MB");
+	});
+});

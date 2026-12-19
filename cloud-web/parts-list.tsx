@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { createFolder, deleteFolder, deletePart, editFolder, editPart, fetchPackage, keepVersion, partInfo, partVersions, restoreVersion, type CloudFolder, type CloudPart, type CloudPlan, type CloudVersion } from '../src/cloud/api';
+import { createFolder, deleteFolder, deletePart, editFolder, editPart, fetchPackage, keepVersion, partInfo, partVersions, restoreVersion, transferEntry, type CloudAccount, type CloudFolder, type CloudPart, type CloudPlan, type CloudVersion } from '../src/cloud/api';
 import { makeCloudPartUrl } from '../src/cloud/config';
 import type { Brand } from '../src/branding/brand';
 import { brandedCloudFragment, completeCloudFragment } from '../src/cloud/completeExport';
@@ -325,10 +325,12 @@ export function FolderPicker({ folders, value, onChange, disabled }: {
   );
 }
 
-export function EntryEditor({ editing, folders, accountBrand, onClose, onSaved }: {
+export function EntryEditor({ editing, folders, accountBrand, otherAccounts = [], onClose, onSaved }: {
   editing: Editing;
   folders: CloudFolder[];
   accountBrand: Brand | null;
+  /** The login's other accounts, to move or copy to (owner, 2026-12-19). */
+  otherAccounts?: CloudAccount[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -341,7 +343,10 @@ export function EntryEditor({ editing, folders, accountBrand, onClose, onSaved }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   // 'all-public' / 'all-private': the project's Make all buttons (projects have no privacy of their own).
-  const [confirmation, setConfirmation] = useState<'delete' | 'public' | 'private' | 'all-public' | 'all-private' | null>(null);
+  const [confirmation, setConfirmation] = useState<'delete' | 'public' | 'private' | 'all-public' | 'all-private' | 'transfer' | null>(null);
+  const [target, setTarget] = useState(otherAccounts[0]?.id ?? '');
+  const [keepOriginal, setKeepOriginal] = useState(false);
+  const targetAccount = otherAccounts.find((a) => a.id === target);
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const heading = editing.kind === 'part' ? 'Edit part' : entry ? 'Edit project folder' : 'New project folder';
@@ -412,7 +417,27 @@ export function EntryEditor({ editing, folders, accountBrand, onClose, onSaved }
     }
   }
 
+  async function transfer() {
+    if (!entry || !targetAccount) return;
+    setSaving(true);
+    setError('');
+    try {
+      await transferEntry(editing.kind, entry.id, targetAccount.id, keepOriginal);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSaving(false);
+    }
+  }
+
   function confirmationMessage() {
+    if (confirmation === 'transfer' && targetAccount) {
+      const what = editing.kind === 'part' ? '“' + entry?.title + '”' : 'the project “' + entry?.title + '” and its parts';
+      const expires = targetAccount.plan !== 'pro' ? ` In ${targetAccount.name}, files are deleted 90 days after upload.` : '';
+      return keepOriginal
+        ? `${targetAccount.name} gets a copy of ${what}, with ${editing.kind === 'part' ? 'its own new link' : 'new links'}. The original stays here with its link.${expires}`
+        : `${what[0].toUpperCase() + what.slice(1)} moves to ${targetAccount.name} and leaves this account. Links, saved versions and privacy stay the same, and the people in ${targetAccount.name} can edit and delete ${editing.kind === 'part' ? 'it' : 'them'}.${expires}`;
+    }
     if (confirmation === 'delete') {
       const label = editing.kind === 'part' ? 'part' : 'folder';
       const detail = editing.kind === 'part'
@@ -440,7 +465,9 @@ export function EntryEditor({ editing, folders, accountBrand, onClose, onSaved }
           {error && <p class="error" role="alert">{error}</p>}
           <div class="card-actions">
             <button ref={cancelButton} class="btn" type="button" disabled={saving} onClick={cancelConfirmation}>Cancel</button>
-            {confirmation === 'delete'
+            {confirmation === 'transfer'
+              ? <button class="btn primary" type="button" disabled={saving} onClick={() => void transfer()} data-testid="transfer-confirm">{saving ? (keepOriginal ? 'Copying…' : 'Moving…') : keepOriginal ? 'Copy' : 'Move'}</button>
+              : confirmation === 'delete'
               ? <button class="btn danger filled" type="button" disabled={saving} onClick={() => void remove()}>{saving ? 'Deleting…' : 'Delete permanently'}</button>
               : confirmation === 'all-public' || confirmation === 'all-private'
                 ? <button class="btn primary" type="button" disabled={saving} onClick={() => void setAll(confirmation === 'all-public' ? 'public' : 'private')}>{saving ? 'Saving…' : confirmation === 'all-public' ? 'Make all public' : 'Make all private'}</button>
@@ -487,6 +514,31 @@ export function EntryEditor({ editing, folders, accountBrand, onClose, onSaved }
                 Use this folder’s own branding
               </label>
               {brand && <BrandFields brand={brand} onChange={setBrand} busy={saving || brandingBusy} onBusy={setBrandingBusy} />}
+            </details>
+          )}
+          {entry && otherAccounts.length > 0 && (
+            <details class="move-account" data-testid="move-account">
+              <summary>Move to another account</summary>
+              <label>
+                Account
+                <select value={target} disabled={saving} onChange={(event) => setTarget(event.currentTarget.value)} data-testid="move-target">
+                  {otherAccounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </label>
+              <div class="choices" role="radiogroup" aria-label="The original">
+                {([
+                  [false, 'Delete it here', editing.kind === 'part' ? 'It moves with its link and saved versions.' : 'The project moves with its parts, their links and saved versions.'],
+                  [true, 'Keep it here', 'The other account gets a copy with a new link.'],
+                ] as const).map(([value, label, note]) => (
+                  <label key={label} class={`choice ${keepOriginal === value ? 'on' : ''}`}>
+                    <input type="radio" name="keep-original" checked={keepOriginal === value} disabled={saving} onChange={() => setKeepOriginal(value)} data-testid={value ? 'move-keep' : 'move-delete'} />
+                    <span><strong>{label}</strong><small>{note}</small></span>
+                  </label>
+                ))}
+              </div>
+              <button class="btn" type="button" disabled={saving || brandingBusy || !targetAccount} onClick={() => { setError(''); setConfirmation('transfer'); }} data-testid="move-start">
+                {keepOriginal ? 'Copy' : 'Move'} to {targetAccount?.name ?? 'account'}
+              </button>
             </details>
           )}
           {error && <p class="error" role="alert">{error}</p>}

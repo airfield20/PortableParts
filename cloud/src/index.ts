@@ -20,6 +20,7 @@
  *   DELETE /api/parts/:id
  *   GET    /api/parts/:id/package       the package bytes (public, or the owner's)
  *   GET    /api/parts/:id/thumbnail     the owner's My parts preview
+ *   POST   /api/parts|folders/:id/transfer   move or copy to another of my accounts (src/transfer.ts)
  */
 import { env } from "cloudflare:workers";
 import {
@@ -38,6 +39,7 @@ import {
 	type Login,
 } from "./auth.ts";
 import { accountRoute, deleteLogin, meJson } from "./accounts.ts";
+import { transferRoute } from "./transfer.ts";
 import { authorizeUrl, exchangeCode, type WorkosConfig } from "./workos.ts";
 import { canStore, dailyStorageCheck } from "./storage.ts";
 import { pruneVersions, purgeParts, sweepOrphans } from "./versions.ts";
@@ -405,6 +407,10 @@ async function handle(request: Request): Promise<Response> {
 			plan: account.plan,
 		});
 	}
+
+	// Move or copy to another of my accounts (src/transfer.ts).
+	const transfer = /^\/api\/(parts|folders)\/([0-9A-Za-z]{22})\/transfer$/.exec(path);
+	if (method === "POST" && transfer) return transferRoute(request, session, transfer[1] === "parts" ? "part" : "folder", transfer[2]);
 
 	const folderMatch = /^\/api\/folders\/([0-9A-Za-z]{22})$/.exec(path);
 	if (method === "DELETE" && folderMatch) {

@@ -78,6 +78,7 @@ test('a Cloud part shares its edits and exports a self-contained offline viewer'
   });
 
   await openApp(page, part);
+  await expect(page.getByTestId('my-parts')).toHaveCount(0); // not the visitor's part
   await page.getByTestId('author-mode').click();
   await page.getByTestId('share-open').click();
   const first = await page.getByTestId('share-link').inputValue();
@@ -135,6 +136,8 @@ test('the owner\'s edits to a Cloud part autosave under the same link; the tab r
   await openApp(page, `${origin}/p/${PART_ID}?author`);
   await expect(page.getByTestId('file-detected')).toBeVisible();
   await expect(page).toHaveTitle('Gearbox - Housing');
+  // Back to My parts, beside the logo, on the owner's own part.
+  await expect(page.getByTestId('my-parts')).toHaveAttribute('href', '/');
   const status = page.getByTestId('cloud-save');
   await expect(status).toHaveText(/Saved/);
   // An edit autosaves 10 seconds later.
@@ -487,7 +490,8 @@ test('accounts: the chooser, the switcher, Account settings, a new Team account,
   await page.getByTestId('join-signin').click();
   await page.waitForURL(origin + '/login');
   state.signedIn = true;
-  await page.goto(origin + '/');
+  // My parts sends the browser on to the waiting invite link, which can cut this navigation short.
+  await page.goto(origin + '/').catch(() => undefined);
   await page.waitForURL(`${origin}/join#${TOKEN}`);
   await page.getByTestId('join-confirm').click();
   await page.waitForURL(origin + '/');
@@ -496,6 +500,42 @@ test('accounts: the chooser, the switcher, Account settings, a new Team account,
   await page.reload();
   await expect(switcher).toHaveText('Gear Co');
   await expect(page).toHaveURL(origin + '/');
+});
+
+test('Move to another account: a part moves keeping its link, or is copied', async ({ page, context }) => {
+  const site = resolve('dist-cloud-site');
+  test.skip(!existsSync(resolve(site, 'index.html')), 'Build the Cloud screens with npm run build:cloud first.');
+  const origin = 'https://cloud.portable.parts';
+  const team = { id: 'T'.repeat(22), name: 'Acme Machining', plan: 'team', role: 'member' };
+  const transfers: { path: string; body: unknown }[] = [];
+  let parts = [{ id: 'P'.repeat(22), title: 'Housing', visibility: 'private', mine: true, bytes: 3000, updatedAt: 3, folderId: null, expiresAt: Date.now() + 80 * 86_400_000 }];
+  await context.route(`${origin}/**`, (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, ...ACCOUNT, accounts: [OWN, team], username: 'Ana Lima', email: 'ana@example.com', plan: 'free', used: 3000, limit: 1e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
+    if (pathname === '/api/parts') return route.fulfill({ json: { parts, folders: [], used: 3000, limit: 1e9 } });
+    if (pathname.endsWith('/transfer')) {
+      transfers.push({ path: pathname, body: JSON.parse(req.postData() ?? '{}') });
+      parts = [];
+      return route.fulfill({ json: { id: 'P'.repeat(22), account: team.id } });
+    }
+    if (pathname.endsWith('/versions')) return route.fulfill({ json: { current: 1, keeps: 1, versions: [] } });
+    if (pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: {} });
+    return route.fulfill({ path: resolve(site, pathname === '/' ? 'index.html' : pathname.slice(1)) });
+  });
+  await page.goto(origin + '/');
+  await page.getByRole('button', { name: 'Edit Housing' }).click();
+  await page.getByTestId('move-account').locator('summary').click();
+  await expect(page.getByTestId('move-target')).toHaveValue(team.id);
+  await expect(page.getByTestId('move-start')).toHaveText('Move to Acme Machining');
+  await page.getByTestId('move-keep').check();
+  await expect(page.getByTestId('move-start')).toHaveText('Copy to Acme Machining');
+  await page.getByTestId('move-delete').check();
+  await page.getByTestId('move-start').click();
+  await expect(page.getByRole('dialog')).toContainText('moves to Acme Machining and leaves this account. Links, saved versions and privacy stay the same');
+  await page.getByTestId('transfer-confirm').click();
+  await expect(page.getByText('No parts yet')).toBeVisible();
+  expect(transfers).toEqual([{ path: `/api/parts/${'P'.repeat(22)}/transfer`, body: { to: team.id, keep: false } }]);
 });
 
 test.describe('Portable Parts Cloud in the app', () => {
