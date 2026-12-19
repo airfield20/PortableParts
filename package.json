@@ -22,7 +22,8 @@
     "preview": "vite preview --outDir dist",
     "build:m0": "node spikes/m0-device-test/build.mjs",
     "test:e2e:quick": "playwright test --project=chromium",
-    "test:e2e:phone": "playwright test --project=mobile-chromium"
+    "test:e2e:phone": "playwright test --project=mobile-chromium",
+    "test:live": "playwright test --config tests/live/playwright.config.ts --project=chromium"
   },
   "dependencies": {
     "@fontsource-variable/lexend": "^5.3.1",
