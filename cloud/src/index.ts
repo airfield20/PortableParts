@@ -283,7 +283,7 @@ async function finishSignIn(request: Request, url: URL): Promise<Response> {
 	if (!pending) return backToLogin(request, "expired", [clearAuthState]);
 	if (!code || url.searchParams.has("error")) return backToLogin(request, "signin", [clearAuthState]);
 	if (!(await env.AUTH_LIMIT.limit({ key: clientIp(request) })).success) return backToLogin(request, "busy", [clearAuthState]);
-	const who = await exchangeCode(config, code, clientIp(request), request.headers.get("Account-Agent") ?? "").catch(() => null);
+	const who = await exchangeCode(config, code, clientIp(request), request.headers.get("User-Agent") ?? "").catch(() => null);
 	if (!who) return backToLogin(request, "signin", [clearAuthState]);
 	const { login, created } = await loginFor(env.DB, who);
 	if (created) await announceSignUp(login);

@@ -61,7 +61,7 @@ async function signIn(name: string, workosId = `user_${name}`): Promise<Response
 	const state = new URL(location).searchParams.get("state") ?? "";
 	const code = `code_${name}_${crypto.randomUUID()}`;
 	workosCodes.set(code, { id: workosId, email: `${name}@Example.com`, first_name: name, last_name: null });
-	return call(`/api/auth/callback?code=${code}&state=${state}`, { cookie: cookieOf(start), origin: null, headers: { "CF-Connecting-IP": name } });
+	return call(`/api/auth/callback?code=${code}&state=${state}`, { cookie: cookieOf(start), origin: null, headers: { "CF-Connecting-IP": name, "User-Agent": "Mozilla/5.0 test" } });
 }
 const signup = async (name: string) => sessionOf(await signIn(name));
 
@@ -267,7 +267,8 @@ describe("sign-in", () => {
 		const cookie = sessionOf(back);
 		expect(cookie).toMatch(/^pp_session=[0-9a-f]{64}$/);
 		expect(back.headers.getSetCookie().join("\n")).toContain("pp_auth_state=; Path=/api/auth");
-		expect(workosCalls.at(-1)).toMatchObject({ grant_type: "authorization_code", client_secret: env.WORKOS_API_KEY, ip_address: "ana" });
+		// The browser's user agent goes to WorkOS with the code (a rename once sent it empty and every sign-in failed).
+		expect(workosCalls.at(-1)).toMatchObject({ grant_type: "authorization_code", client_secret: env.WORKOS_API_KEY, ip_address: "ana", user_agent: "Mozilla/5.0 test" });
 		const info = (await (await call("/api/me", { cookie })).json()) as { username: string; email: string; plan: string; limit: number };
 		expect(info).toMatchObject({ username: "ana", email: "ana@example.com", plan: "free", limit: 1_000_000_000 });
 		const row = await env.DB.prepare("SELECT workos_id, email FROM users WHERE workos_id = 'user_ana'").first();
