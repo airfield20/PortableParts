@@ -5,10 +5,13 @@ export interface Store {
   getState(): State;
   dispatch(action: Action): void;
   subscribe(listener: () => void): () => void;
+  /** Called with each action that changed the state, after its listeners (live editing sends some on). */
+  observe(listener: (action: Action) => void): () => void;
 }
 
 export function createStore(state: State = initialState()): Store {
   const listeners = new Set<() => void>();
+  const observers = new Set<(action: Action) => void>();
   return {
     getState: () => state,
     dispatch(action) {
@@ -16,10 +19,15 @@ export function createStore(state: State = initialState()): Store {
       if (next === state) return;
       state = next;
       listeners.forEach((l) => l());
+      observers.forEach((o) => o(action));
     },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    observe(listener) {
+      observers.add(listener);
+      return () => observers.delete(listener);
     },
   };
 }

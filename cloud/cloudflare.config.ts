@@ -1,4 +1,4 @@
-import { bindings, defineConfig, triggers } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 /**
@@ -21,6 +21,10 @@ export default defineConfig({
 			triggers.fetch({ pattern: "cloud.portable.parts/p/*", zone: "portable.parts" }),
 			triggers.scheduled({ schedule: "0 7 * * *" }),
 		],
+		/** Live editing: one room per part, for people in the same Team account (src/room.ts). */
+		exports: {
+			PartRoom: exports.durableObject({ storage: "sqlite" }),
+		},
 		env: {
 			/** Users, sessions, parts and versions. Never file contents. */
 			DB: bindings.d1({ name: "portableparts-cloud" }),

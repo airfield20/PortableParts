@@ -4077,3 +4077,19 @@ html.gloves .section-row .btn {
   .my-parts-btn { min-height: var(--touch); width: var(--touch); padding: 0; justify-content: center; }
   .my-parts-btn .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+
+/* Live editing in Team accounts (owner, 2026-12-19): who else has the part open. */
+.live-chip { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 260px; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; white-space: nowrap; color: var(--text); }
+.live-label { overflow: hidden; text-overflow: ellipsis; }
+.live-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: #9aa3ad; }
+.live-chip.live .live-dot { background: #2fb36b; box-shadow: 0 0 0 3px rgba(47, 179, 107, .2); }
+.live-chip.offline .live-dot { background: #e0a100; }
+.live-count { display: none; }
+/* Compact (dot and number of people, names in the tooltip) unless the window is wide: the file card needs the room. */
+@media (max-width: 1599px) {
+  .live-label { display: none; }
+  .live-count { display: inline; font-weight: 700; }
+}
+@media (max-width: 760px) {
+  .live-chip { height: var(--touch); padding: 0 10px; }
+}

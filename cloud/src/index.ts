@@ -21,8 +21,9 @@
  *   GET    /api/parts/:id/package       the package bytes (public, or the owner's)
  *   GET    /api/parts/:id/thumbnail     the owner's My parts preview
  *   POST   /api/parts|folders/:id/transfer   move or copy to another of my accounts (src/transfer.ts)
+ *   GET    /api/parts/:id/live          WebSocket: live editing with the rest of the Team account (src/room.ts)
  */
-import { env } from "cloudflare:workers";
+import { env, exports as workerExports } from "cloudflare:workers";
 import {
 	cookieValue,
 	currentSession,
@@ -35,11 +36,14 @@ import {
 	startingAccount,
 	startSession,
 	SESSION_COOKIE,
+	displayName,
 	type Account,
 	type Login,
+	type Session,
 } from "./auth.ts";
 import { accountRoute, deleteLogin, meJson } from "./accounts.ts";
 import { transferRoute } from "./transfer.ts";
+export { PartRoom } from "./room.ts";
 import { authorizeUrl, exchangeCode, type WorkosConfig } from "./workos.ts";
 import { canStore, dailyStorageCheck } from "./storage.ts";
 import { pruneVersions, purgeParts, sweepOrphans } from "./versions.ts";
@@ -408,6 +412,9 @@ async function handle(request: Request): Promise<Response> {
 		});
 	}
 
+	const live = /^\/api\/parts\/([0-9A-Za-z]{22})\/live$/.exec(path);
+	if (method === "GET" && live) return liveRoute(request, session, live[1]);
+
 	// Move or copy to another of my accounts (src/transfer.ts).
 	const transfer = /^\/api\/(parts|folders)\/([0-9A-Za-z]{22})\/transfer$/.exec(path);
 	if (method === "POST" && transfer) return transferRoute(request, session, transfer[1] === "parts" ? "part" : "folder", transfer[2]);
@@ -564,6 +571,25 @@ async function handle(request: Request): Promise<Response> {
 	}
 
 	return fail(request, 404, "Not found.");
+}
+
+/**
+ * Live editing (src/room.ts): only from our own sites, only for a Team account's own parts, and only
+ * for its members. The room is told who connected; nothing the browser sends can change that.
+ */
+async function liveRoute(request: Request, session: Session | null, id: string): Promise<Response> {
+	if (request.headers.get("Upgrade") !== "websocket") return fail(request, 426, "Expected a WebSocket.");
+	const origin = request.headers.get("Origin");
+	if (!origin || !ALLOWED_ORIGINS.has(origin)) return fail(request, 403, "Forbidden.");
+	if (!session) return fail(request, 401, "Sign in first.");
+	const account = session.account;
+	if (!account) return fail(request, 409, "Choose an account first.");
+	if (account.plan !== "team") return fail(request, 403, "Live editing is part of Team accounts.");
+	if (!(await env.VIEW_LIMIT.limit({ key: clientIp(request) })).success) return fail(request, 429, "Too many requests.", { "Retry-After": "60" });
+	const part = await env.DB.prepare("SELECT 1 FROM parts WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, account.id).first();
+	if (!part) return fail(request, 404, "This part doesn't exist, or it's private.");
+	const headers = new Headers({ Upgrade: "websocket", "X-Live-Login": session.login.id, "X-Live-Name": displayName(session.login) });
+	return workerExports.PartRoom.getByName(id).fetch(new Request(request.url, { headers }));
 }
 
 /** A package upload (POST /api/parts, PUT /api/parts/:id): the package, an optional thumbnail, and the plan's checks. */

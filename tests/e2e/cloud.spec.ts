@@ -538,6 +538,69 @@ test('Move to another account: a part moves keeping its link, or is copied', asy
   expect(transfers).toEqual([{ path: `/api/parts/${'P'.repeat(22)}/transfer`, body: { to: team.id, keep: false } }]);
 });
 
+test('live editing in a Team account: who else has the part open, and their callout and note changes', async ({ page, context }) => {
+  const site = resolve('dist-cloud-site');
+  test.skip(!existsSync(resolve(site, 'viewer.html')), 'Build the Cloud screens with npm run build:cloud first.');
+  test.setTimeout(90_000);
+  const origin = 'https://cloud.portable.parts';
+  const cube = readFileSync(resolve(TEST_FILES, 'golden/v1-brotli-cube.txt'), 'utf8').trim();
+  const team = { id: 'T'.repeat(22), name: 'Acme Machining', plan: 'team', role: 'member' };
+  const info = { id: PART_ID, title: 'Housing', visibility: 'private', mine: true, bytes: 1000, updatedAt: 1 };
+  await context.route(`${origin}/**`, (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (pathname === '/api/me') return route.fulfill({ json: { signedIn: true, account: { ...team, seats: 3 }, accounts: [team], invites: [], username: 'Ana Lima', email: 'ana@example.com', plan: 'team', used: 1000, limit: 3e9, maxPart: 5e7, limits: { step: 5e7, pdf: 2.5e7, dxf: 2.5e7, image: 1e7 }, brand: null } });
+    if (pathname === `/api/parts/${PART_ID}` && req.method() === 'PUT') return route.fulfill({ json: { id: PART_ID, version: 2, link: `${origin}/p/${PART_ID}?v=1` } });
+    if (pathname === `/api/parts/${PART_ID}`) return route.fulfill({ json: info });
+    if (pathname === `/api/parts/${PART_ID}/package`) return route.fulfill({ body: Buffer.from(cube.slice(2), 'base64url') });
+    if (pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: { error: 'Not found.' } });
+    const file = pathname.startsWith('/p/') || pathname === '/viewer' ? 'viewer.html' : pathname.slice(1);
+    return route.fulfill({ path: resolve(site, file) });
+  });
+  // The part's room (cloud/src/room.ts), played by the test: Ben already has the part open and has added a callout.
+  const fromAna: Record<string, any>[] = [];
+  let room!: import('@playwright/test').WebSocketRoute;
+  const benCallout = { id: 'ben1', n: 1, type: 'note', name: 'Check the bore', text: 'Check the bore', value: '', anchor: null, pin: null };
+  await page.routeWebSocket(`wss://cloud.portable.parts/api/parts/${PART_ID}/live`, (ws) => {
+    room = ws;
+    ws.onMessage((m) => {
+      const msg = JSON.parse(String(m));
+      fromAna.push(msg);
+      ws.send(JSON.stringify({ t: 'ack', id: msg.id, seq: 10 + fromAna.length }));
+    });
+    ws.send(JSON.stringify({ t: 'log', epoch: 'e1', you: 'ana', ops: [{ seq: 1, from: 'ben', op: { type: 'callout/add', callout: benCallout } }] }));
+    ws.send(JSON.stringify({ t: 'people', people: [{ id: 'ana', name: 'Ana Lima' }, { id: 'ben', name: 'Ben Ortiz' }] }));
+  });
+
+  await openApp(page, `${origin}/p/${PART_ID}?author`);
+  await expect(page.getByTestId('file-detected')).toBeVisible();
+  const chip = page.getByTestId('live-chip');
+  await expect(chip).toHaveAttribute('title', /Also open by Ben Ortiz/);
+  await expect(chip).toHaveClass(/live/);
+  // Ben's callout from before Ana joined.
+  await expect.poll(() => page.evaluate(() => (window as any).__csvStore.getState().manifest.callouts?.map((c: any) => c.name))).toEqual(['Check the bore']);
+
+  // Ana's note goes to the room (typing is sent at most every 200 ms, as one change).
+  await page.evaluate(() => {
+    const store = (window as any).__csvStore;
+    for (const text of ['D', 'De', 'Deburr', 'Deburr all edges.']) store.dispatch({ type: 'notepad/set', text });
+  });
+  await expect.poll(() => fromAna.length).toBe(1);
+  expect(fromAna[0]).toMatchObject({ t: 'op', op: { type: 'notepad/set', text: 'Deburr all edges.' } });
+  // Personal actions stay in this browser.
+  await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'callout/ui', ui: { selected: 'ben1' } }));
+
+  // Ben renames his callout and leaves.
+  room.send(JSON.stringify({ t: 'op', seq: 20, from: 'ben', op: { type: 'callout/update', id: 'ben1', patch: { name: 'Check the bore twice' } } }));
+  await expect.poll(() => page.evaluate(() => (window as any).__csvStore.getState().manifest.callouts?.[0]?.name)).toBe('Check the bore twice');
+  room.send(JSON.stringify({ t: 'people', people: [{ id: 'ana', name: 'Ana Lima' }] }));
+  await expect(chip).toHaveText('Live');
+  expect(fromAna.length).toBe(1);
+  // Ben's change came from the room: it isn't sent back.
+  await page.waitForTimeout(400);
+  expect(fromAna.length).toBe(1);
+});
+
 test.describe('Portable Parts Cloud in the app', () => {
   test('signed in: Upload to Cloud uploads the package bytes, then shows In your Cloud', async ({ page }) => {
     const cloud = await mockCloud(page, true);

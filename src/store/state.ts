@@ -422,11 +422,12 @@ export function reducer(state: State, action: Action): State {
         manifest: { ...state.manifest, views: action.views, start: action.start, callouts: renumber(action.callouts), notepad: action.notepad ?? '', replies: action.replies },
         calloutUi: { ...state.calloutUi, selected: null, editing: null, visible: true, notepad: true },
       };
-    case 'callout/add':
-      return {
-        ...state,
-        manifest: { ...state.manifest, callouts: renumber([...(state.manifest.callouts ?? []), action.callout]) },
-      };
+    case 'callout/add': {
+      // Adding a callout that's already there replaces it (live editing replays changes over a saved copy).
+      const list = state.manifest.callouts ?? [];
+      const callouts = list.some((c) => c.id === action.callout.id) ? list.map((c) => (c.id === action.callout.id ? action.callout : c)) : [...list, action.callout];
+      return { ...state, manifest: { ...state.manifest, callouts: renumber(callouts) } };
+    }
     case 'callout/update': {
       const list = state.manifest.callouts ?? [];
       if (!list.some((c) => c.id === action.id)) return state;

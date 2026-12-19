@@ -13,6 +13,7 @@ import type { ThumbnailSource } from '../cloud/thumbnail';
 import { cloudDraft, cloudOrigin, CLOUD_URL, onCloudSite } from '../cloud/config';
 import { cloudBranding, me, lookup, uploadPackage, savePartVersion, CloudError, type CloudMe } from '../cloud/api';
 import { openCloudPart } from '../cloud/current';
+import { startLive, type LiveStatus } from '../cloud/live';
 import { manifestJson } from '../codec/codec';
 import type { State } from '../store/state';
 import { keyOfOpenPart, packOpenPart, fileSizeProblem } from '../cloud/pack';
@@ -226,6 +227,39 @@ export function CloudButton() {
       </button>
       {dialog}
     </>
+  );
+}
+
+/**
+ * Live editing (owner, 2026-12-19): in a Team account, one of its parts open on the Cloud joins that
+ * part's live room once the part has loaded. The chip shows who else has it open.
+ */
+export function LivePresence() {
+  const cloud = useCloud();
+  const files = useStore((s) => s.manifest.files);
+  const loaded = useStore((s) => s.loaded);
+  const ready = files.length > 0 && files.every((f) => loaded[f.id]?.status === 'ready' || loaded[f.id]?.status === 'error');
+  const part = openCloudPart();
+  const team = cloud.kind === 'signedIn' && cloud.me.account.plan === 'team';
+  const on = team && ready && onCloudSite() && !!part?.mine;
+  const [status, setStatus] = useState<LiveStatus | null>(null);
+  useEffect(() => {
+    if (!on || !part) return;
+    return startLive(part.id, store, setStatus);
+  }, [on, part?.id]);
+  if (!on || !status) return null;
+  const others = status.people.filter((p) => p.id !== status.you);
+  const names = others.map((p) => p.name);
+  const label = status.state === 'live' ? (others.length ? `Live · ${names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ')}` : 'Live') : status.state === 'offline' ? 'Reconnecting…' : 'Connecting…';
+  const title = status.state === 'live'
+    ? others.length ? `Also open by ${names.join(', ')}. You see each other's callout and note changes as they happen.` : 'Nobody else has this part open. People in your Team account who open it see your callout and note changes as you make them.'
+    : 'Not connected to the live session. Your changes are kept and sent when it reconnects.';
+  return (
+    <span class={`live-chip ${status.state}`} title={title} aria-label={`${label}. ${title}`} role="status" data-testid="live-chip">
+      <span class="live-dot" aria-hidden="true" />
+      <span class="live-label">{label}</span>
+      {others.length > 0 && <span class="live-count" aria-hidden="true">{others.length + 1}</span>}
+    </span>
   );
 }
 

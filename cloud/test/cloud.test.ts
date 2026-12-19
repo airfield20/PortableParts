@@ -877,3 +877,72 @@ describe("moving and copying to another account", () => {
 		expect((await refused.json<{ error: string }>()).error).toContain("50 MB");
 	});
 });
+
+describe("live editing in Team accounts", () => {
+	afterEach(() => vi.restoreAllMocks());
+	const send = (path: string, data: unknown, cookie: string) =>
+		call(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), cookie });
+	/** Opens the part's live connection; returns it with every message it receives. */
+	async function connect(id: string, cookie: string, origin: string | null = ORIGIN) {
+		const r = await call(`/api/parts/${id}/live`, { cookie, origin, headers: { Upgrade: "websocket" } });
+		if (r.status !== 101) return { status: r.status };
+		const ws = r.webSocket!;
+		const got: Record<string, unknown>[] = [];
+		ws.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+		ws.accept();
+		const next = async (t: string, n = 1) => {
+			for (let i = 0; i < 100 && got.filter((m) => m.t === t).length < n; i++) await new Promise((r) => setTimeout(r, 10));
+			return got.filter((m) => m.t === t)[n - 1];
+		};
+		return { status: 101, ws, got, next };
+	}
+
+	it("shares callout and note changes between members, catches latecomers up, and refuses everyone else", async () => {
+		vi.spyOn(env.AUTH_LIMIT, "limit").mockResolvedValue({ success: true });
+		const ana = await signup("liveana");
+		const team = (await (await send("/api/accounts", { plan: "team", name: "Live Shop", seats: 3 }, ana)).json<{ id: string }>()).id;
+		const ben = await signup("liveben");
+		const { link } = await (await call("/api/account/link", { method: "POST", cookie: ana })).json<{ link: string }>();
+		await post("/api/join", { token: new URL(link).hash.slice(1) }, ben);
+		const part = await (await upload(ana, fakePackage(400))).json<{ id: string }>();
+
+		// Refused: other sites, people outside the account, Free accounts, missing parts.
+		expect((await connect(part.id, ana, "https://evil.example")).status).toBe(403);
+		const eve = await signup("liveeve");
+		expect((await connect(part.id, eve)).status).toBe(403); // her own Free account
+		const evePart = await (await upload(eve, fakePackage(400))).json<{ id: string }>();
+		expect((await connect(evePart.id, eve)).status).toBe(403);
+		expect((await connect("ZZZZZZZZZZZZZZZZZZZZZZ", ana)).status).toBe(404);
+
+		const a = await connect(part.id, ana);
+		const b = await connect(part.id, ben);
+		expect(a.status).toBe(101);
+		expect(await b.next!("log")).toMatchObject({ ops: [] });
+		// Both see both people.
+		const people = (await a.next!("people", 2)) as { people: { name: string }[] };
+		expect(people.people.map((p) => p.name).sort()).toEqual(["liveana", "liveben"]);
+
+		const callout = { id: "c1", name: "Bore", type: "diameter" };
+		a.ws!.send(JSON.stringify({ t: "op", id: "x1", op: { type: "callout/add", callout } }));
+		expect(await a.next!("ack")).toMatchObject({ id: "x1", seq: 1 });
+		expect(await b.next!("op")).toMatchObject({ seq: 1, op: { type: "callout/add", callout } });
+		b.ws!.send(JSON.stringify({ t: "op", id: "y1", op: { type: "notepad/set", text: "Deburr all edges." } }));
+		expect(await a.next!("op")).toMatchObject({ seq: 2, op: { type: "notepad/set", text: "Deburr all edges." } });
+		// Anything else is ignored (only callouts and notes are shared so far).
+		a.ws!.send(JSON.stringify({ t: "op", id: "x2", op: { type: "zero/moved", offset: [1, 2, 3] } }));
+		a.ws!.send("not json");
+
+		// A latecomer gets every change so far, in order.
+		const c = await connect(part.id, ana);
+		const log = (await c.next!("log")) as { epoch: string; ops: { seq: number; op: { type: string } }[] };
+		expect(log.ops.map((o) => [o.seq, o.op.type])).toEqual([[1, "callout/add"], [2, "notepad/set"]]);
+		a.ws!.close();
+		b.ws!.close();
+		c.ws!.close();
+		// Removed from the account: no more access to the room.
+		const members = (await (await call("/api/account", { cookie: ana })).json<{ members: { id: string; you: boolean }[] }>()).members;
+		await call(`/api/account/members/${members.find((m) => !m.you)!.id}`, { method: "DELETE", cookie: ana });
+		expect((await connect(part.id, ben)).status).toBe(409);
+		void team;
+	});
+});
