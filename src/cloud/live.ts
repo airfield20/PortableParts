@@ -3,7 +3,7 @@
  * someone in a Team account has one of the account's parts open on the Cloud, their callout and note
  * changes go to everyone else who has it open, and theirs come back.
  *
- * - Each shared change (an action in SHARED) is sent as it happens. Typing in the notes, and dragging
+ * - Each shared change (an action in SHARED) is sent as it happens. Typing in a note, and dragging
  *   a balloon, send at most every 200 ms: later edits of the same thing replace earlier unsent ones.
  * - Changes from others are applied to the store as they are; they aren't sent back.
  * - Joining (and rejoining after a dropped connection) brings every change since the room opened.
@@ -11,9 +11,10 @@
  *   made while disconnected are sent when the connection returns.
  */
 import type { Action } from '../store/state';
+import { parseCallouts } from '../callouts/model';
 import type { Store } from '../store/store';
 
-const SHARED = new Set<Action['type']>(['callout/add', 'callout/update', 'callout/remove', 'callout/move', 'notepad/set']);
+const SHARED = new Set<Action['type']>(['callout/add', 'callout/update', 'callout/remove', 'callout/move', 'note/add', 'note/update', 'note/remove']);
 const SEND_EVERY = 200;
 
 export interface LivePerson {
@@ -30,8 +31,44 @@ export interface LiveStatus {
 
 /** What makes two unsent changes the same thing, so the later replaces the earlier. */
 function sameThing(a: Action, b: Action): boolean {
-  if (a.type === 'notepad/set' && b.type === 'notepad/set') return true;
+  if (a.type === 'note/update' && b.type === 'note/update') return a.id === b.id;
   return a.type === 'callout/update' && b.type === 'callout/update' && a.id === b.id;
+}
+
+/**
+ * Another browser's change, checked as a saved part's would be (parseCallouts): a bad change from
+ * anyone in the account is dropped instead of breaking this page. A callout change becomes the whole
+ * checked callout.
+ */
+function checked(op: Action, store: Store): Action | null {
+  if (!op || typeof op !== 'object' || !SHARED.has(op.type)) return null;
+  const callouts = store.getState().manifest.callouts ?? [];
+  switch (op.type) {
+    case 'callout/add': {
+      const [c] = parseCallouts([op.callout]);
+      return c ? { type: 'callout/add', callout: c } : null;
+    }
+    case 'callout/update': {
+      const old = callouts.find((c) => c.id === op.id);
+      if (!old || !op.patch || typeof op.patch !== 'object') return null;
+      const [c] = parseCallouts([{ ...old, ...op.patch, id: old.id, n: old.n }]);
+      if (!c) return null;
+      const { id: _id, n: _n, ...patch } = c;
+      return { type: 'callout/update', id: old.id, patch };
+    }
+    case 'callout/remove':
+      return typeof op.id === 'string' ? op : null;
+    case 'callout/move':
+      return typeof op.id === 'string' && Number.isInteger(op.to) ? op : null;
+    case 'note/add':
+      return op.note && typeof op.note.id === 'string' && typeof op.note.text === 'string' ? { type: 'note/add', note: { id: op.note.id.slice(0, 40), text: op.note.text } } : null;
+    case 'note/update':
+      return typeof op.id === 'string' && typeof op.text === 'string' ? op : null;
+    case 'note/remove':
+      return typeof op.id === 'string' ? op : null;
+    default:
+      return null;
+  }
 }
 
 export function startLive(partId: string, store: Store, onStatus: (status: LiveStatus) => void): () => void {
@@ -52,7 +89,9 @@ export function startLive(partId: string, store: Store, onStatus: (status: LiveS
     onStatus(status);
   };
 
-  const apply = (op: Action) => {
+  const apply = (raw: Action) => {
+    const op = checked(raw, store);
+    if (!op) return;
     applying = true;
     try {
       store.dispatch(op);

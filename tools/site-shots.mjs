@@ -36,7 +36,7 @@ const callouts = (page, list) =>
     s.dispatch({
       type: 'manifest/extras',
       views: [],
-      notepad: '',
+      notes: [],
       replies: [],
       callouts: list.map((c, i) => ({ id: `c${i}`, n: i + 1, kind: 'note', refs: [], anchor: c.at, note: c.note ?? '', name: c.name, severity: 'info', view, by: 'author', balloon: c.off, ...(c.pin ? { pin: c.pin } : {}) })),
     });

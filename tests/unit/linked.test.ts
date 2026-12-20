@@ -52,7 +52,7 @@ describe('changed linked files and Outdated callouts', () => {
       type: 'manifest/extras',
       views: [],
       callouts: [callout('a', 1), callout('b', 2, { on3d: false, pin: { file: 'p', page: 1, xy: [0.5, 0.5] } }), callout('c', 3, { pin: { file: 'p', page: 1, xy: [0.2, 0.2] } })],
-      notepad: '',
+      notes: [],
       replies: [],
     });
     return s;

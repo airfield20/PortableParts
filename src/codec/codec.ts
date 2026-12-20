@@ -8,7 +8,7 @@
  * Encryption (M6) goes between compression and the header.
  */
 import { brandJson, parseBrand } from '../ui/brand';
-import type { Manifest, ManifestFile, SavedView } from '../store/state';
+import { PART_NOTE_MAX, NOTES_MAX, notesFromText, type Manifest, type ManifestFile, type SavedView } from '../store/state';
 import { calloutJson, parseCallouts } from '../callouts/model';
 import { linkOk } from '../share/fingerprint';
 import { decodeBase64url, encodeBase64url } from './base64url';
@@ -58,7 +58,7 @@ export function manifestJson(m: Manifest): string {
   // M8 fields only when set, so M5-style packages encode exactly as before.
   if (m.start) o.start = view(m.start);
   o.callouts = (m.callouts ?? []).map(calloutJson);
-  if (m.notepad) o.notepad = m.notepad;
+  if (m.notes?.length) o.notes = m.notes.map((n) => ({ id: n.id, text: n.text }));
   const brand = brandJson(m.brand);
   if (brand) o.brand = brand;
   if (m.origin) o.origin = { p: m.origin.p.map((v) => Math.round(v * 1e9) / 1e9), label: m.origin.label };
@@ -149,7 +149,17 @@ export function parseManifest(json: string): Manifest {
     replies: Array.isArray(m.replies) ? m.replies : [],
   };
   if (m.start && vec3(m.start.cam) && vec3(m.start.target)) out.start = { name: String(m.start.name ?? 'Opening view'), cam: m.start.cam, target: m.start.target, ortho: !!m.start.ortho };
-  if (typeof m.notepad === 'string' && m.notepad) out.notepad = m.notepad.slice(0, 4000);
+  // Notes are a list (owner, 2026-12-19); older parts have one block of text, one note per line.
+  if (Array.isArray(m.notes)) {
+    const seen = new Set<string>();
+    const notes = m.notes
+      .filter((n: any) => n && typeof n.text === 'string' && n.text.trim() && typeof n.id === 'string' && n.id && !seen.has(n.id) && seen.add(n.id)) // eslint-disable-line @typescript-eslint/no-explicit-any
+      .slice(0, NOTES_MAX)
+      .map((n: any) => ({ id: n.id.slice(0, 40), text: n.text.slice(0, PART_NOTE_MAX) })); // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (notes.length) out.notes = notes;
+  } else if (typeof m.notepad === 'string' && m.notepad.trim()) {
+    out.notes = notesFromText(m.notepad);
+  }
   const brand = parseBrand(m.brand);
   if (brand) out.brand = brand;
   const z = m.origin;

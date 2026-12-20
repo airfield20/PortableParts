@@ -43,7 +43,7 @@ describe('make-ppart.py', () => {
     const c = inflateRawSync(bytes.subarray(2));
     const mlen = c.readUInt32LE(0);
     const manifest = JSON.parse(c.subarray(4, 4 + mlen).toString('utf8'));
-    expect(manifest).toMatchObject({ v: 1, title: 'Cube <rev B>', units: { display: 'in', decimals: 3 }, notepad: 'Deburr all edges', defaultView: 'f1', defaultSplit: true, views: [], callouts: [], replies: [] });
+    expect(manifest).toMatchObject({ v: 1, title: 'Cube <rev B>', units: { display: 'in', decimals: 3 }, notes: [{ id: 'n1', text: 'Deburr all edges' }], defaultView: 'f1', defaultSplit: true, views: [], callouts: [], replies: [] });
     expect(manifest.files.map((f: { name: string; type: string }) => [f.name, f.type])).toEqual([['cube_hole_AP214IS.step', 'step'], ['flange_drawing.pdf', 'pdf']]);
     let at = 4 + mlen;
     for (const [i, path] of [STEP, PDF].entries()) {

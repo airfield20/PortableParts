@@ -80,7 +80,8 @@ export function ResultCard() {
   if (tool.id === 'smart' && m.picks.length === 0 && !m.hint) return null;
   const narrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 760px)').matches;
   const fmt = (v: Parameters<typeof formatValue>[0]) => formatValue(v, units);
-  const clear = () => store.dispatch({ type: 'measure/picks', picks: [], hint: null });
+  // The × clears the picks and goes back to the Smart tool (owner, 2026-12-19).
+  const clear = () => store.dispatch({ type: 'measure/tool', tool: 'smart' });
   const others = result ? result.values.filter((v) => v.key !== result.primary.key) : [];
 
   return (
@@ -90,7 +91,7 @@ export function ResultCard() {
           {tool.label}
           {tool.spec.startsWith('M-') && <span class="result-spec"> · {tool.spec}</span>}
         </span>
-        <button type="button" class="btn icon small" aria-label="Clear measurement" title="Clear (Esc)" onClick={clear} data-testid="result-clear">
+        <button type="button" class="btn icon small" aria-label="Close and go back to the Smart tool" title="Close (back to Smart)" onClick={clear} data-testid="result-clear">
           ×
         </button>
       </div>

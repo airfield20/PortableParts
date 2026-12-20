@@ -31,9 +31,20 @@ function keepAsSetting(origin: ZeroPoint | undefined, why?: string): void {
   if (why) store.dispatch({ type: 'notice/shown', notice: { id: 'zero-file', level: 'info', text: why, ttlMs: 12000 } });
 }
 
+/** Why the zero can't be moved now: others have the part open. */
+export function zeroBlocked(names: string[]): string {
+  return `${names.join(', ')} also ${names.length === 1 ? 'has' : 'have'} this part open. The zero can be changed once nobody else has it open, since it moves the model and every callout for everyone.`;
+}
+
 /** Sets the zero point; in Author mode with an embedded STEP, moves the STEP file's zero there too. */
 export async function setZero(origin: ZeroPoint | undefined): Promise<void> {
   const state = store.getState();
+  // Live editing (owner, 2026-12-19): the zero changes the model and every callout for everyone, so it
+  // waits until nobody else has the part open.
+  if (state.liveOthers.length) {
+    store.dispatch({ type: 'notice/shown', notice: { id: 'zero-file', level: 'info', text: zeroBlocked(state.liveOthers), ttlMs: 12000 } });
+    return;
+  }
   const step = state.manifest.files.find((f) => f.type === 'step' && state.loaded[f.id]?.status === 'ready');
   const model = step ? modelContent.get<StepModel>(step.id) : undefined;
   const blob = step ? fileContent.get(step.id) : undefined;

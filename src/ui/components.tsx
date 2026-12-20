@@ -30,7 +30,7 @@ import { SectionControl, sectionFromPick } from './Section';
 import { ChangedBanner, FilesButton, FilesPanelHost } from './FilesPanel';
 import { CloudButton, LivePresence, MyPartsButton } from './Cloud';
 import { SharePanel } from './SharePanel';
-import { AuthorPanel, CalloutEditor, CalloutStrip, NotepadBox, ViewsMenu, calloutLabel, calloutName } from './Callouts';
+import { AuthorPanel, CalloutEditor, CalloutStrip, NotesBox, ViewsMenu, calloutLabel, calloutName } from './Callouts';
 import { pickSource, viewerRef as sharedViewerRef } from './viewerRef';
 import { addNoteAt, calloutAction, showCallout } from '../callouts/actions';
 import { loadSamples, sampleLinks, sampleKey, type SamplePart } from '../boot/samples';
@@ -183,23 +183,23 @@ export function App({ importers, perf }: { importers: ImporterRegistry; perf: Pe
               </div>
             </>
           )}
-          {chrome && showModel && mode === 'view' && (
+          {chrome && showModel && (
             <div class="view-extras">
-              <ViewsMenu />
-              <NotepadBox />
+              {mode === 'view' && <ViewsMenu />}
+              <NotesBox />
             </div>
           )}
         </section>
         {showPrint && (
           <section class={`print-area${!showModel && panelOpen ? ' panel-open' : ''}${!showModel && hasStrip ? ' has-strip' : ''}`} aria-label="Print">
             <PrintArea key={tab} fileId={tab} modelShown={showModel} />
-            {/* With the model hidden, the callout list, cards and notepad show over the print. */}
+            {/* With the model hidden, the callout list, cards and notes show over the print. */}
             {!showModel && mode === 'author' && <AuthorPanel />}
             {!showModel && <CalloutStrip />}
-            {!showModel && mode === 'view' && (
+            {!showModel && (
               <div class="view-extras over-print">
-                <ViewsMenu />
-                <NotepadBox />
+                {mode === 'view' && <ViewsMenu />}
+                <NotesBox />
               </div>
             )}
           </section>
@@ -687,12 +687,12 @@ function LoadingCard({ task, more }: { task: Task; more: number }) {
   );
 }
 
-/** Author mode: opens the left panel with callouts, the notepad and saved views. */
+/** Author mode: opens the left panel with the zero, callouts and saved views. */
 function CalloutsButton() {
   const n = useStore((s) => s.manifest.callouts?.length ?? 0);
   const open = useStore((s) => s.calloutUi.panel);
   return (
-    <button type="button" class={`btn ${open ? 'on' : ''}`} aria-pressed={open} onClick={() => store.dispatch({ type: 'callout/ui', ui: { panel: !open } })} data-testid="callouts-panel-toggle" title="Callouts, notes and saved views">
+    <button type="button" class={`btn ${open ? 'on' : ''}`} aria-pressed={open} onClick={() => store.dispatch({ type: 'callout/ui', ui: { panel: !open } })} data-testid="callouts-panel-toggle" title="Zero, callouts and saved views">
       <Icon d="M12 3a7 7 0 0 0-7 7c0 4 7 11 7 11s7-7 7-11a7 7 0 0 0-7-7Zm0 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z" /> <span class="btn-label">Callouts ({n})</span>
     </button>
   );

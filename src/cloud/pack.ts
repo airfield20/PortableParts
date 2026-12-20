@@ -132,7 +132,7 @@ export async function packOpenPart(state: State, title: string, start: { cam: [n
     views: m.views ?? [],
     ...(start ? { start: { name: 'Opening view', ...start } } : {}),
     callouts: m.callouts ?? [],
-    ...(m.notepad ? { notepad: m.notepad } : {}),
+    ...(m.notes?.length ? { notes: m.notes } : {}),
     brand: m.brand ?? (state.partSource === 'files' ? defaults ?? undefined : undefined),
     ...(m.origin ? { origin: m.origin } : {}),
     ...(m.showcase ? { showcase: true } : {}),

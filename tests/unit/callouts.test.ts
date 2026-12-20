@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import { anchorFor, calloutJson, newCalloutId, parseCallouts, toleranceText, type Callout } from '../../src/callouts/model';
-import { reducer, initialState } from '../../src/store/state';
+import { reducer, initialState, PART_NOTE_MAX } from '../../src/store/state';
 import { decodePackage, encodePackage, manifestJson, parseManifest } from '../../src/codec/codec';
 import { CODEC } from '../../src/codec/header';
 import { compressorsWith, type BrotliModule } from '../../src/codec/compressors';
@@ -78,9 +78,23 @@ describe('callout store actions', () => {
     expect(s.calloutUi).toMatchObject({ selected: null, editing: null });
   });
 
-  it('notepad, saved views, fly-to', () => {
-    let s = reducer(initialState(), { type: 'notepad/set', text: 'Deburr all edges' });
-    expect(s.manifest.notepad).toBe('Deburr all edges');
+  it('notes: add, edit, remove; a note with the same ID is replaced', () => {
+    let s = reducer(initialState(), { type: 'note/add', note: { id: 'n1', text: 'Deburr all edges' } });
+    s = reducer(s, { type: 'note/add', note: { id: 'n2', text: 'Qty 12' } });
+    s = reducer(s, { type: 'note/update', id: 'n1', text: 'Deburr all edges 0.5 mm' });
+    expect(s.manifest.notes).toEqual([{ id: 'n1', text: 'Deburr all edges 0.5 mm' }, { id: 'n2', text: 'Qty 12' }]);
+    // Live editing replays changes over a saved copy: adding the same note again changes nothing.
+    s = reducer(s, { type: 'note/add', note: { id: 'n2', text: 'Qty 12' } });
+    expect(s.manifest.notes).toHaveLength(2);
+    s = reducer(s, { type: 'note/remove', id: 'n1' });
+    expect(s.manifest.notes).toEqual([{ id: 'n2', text: 'Qty 12' }]);
+    // A change to a note someone else removed is ignored.
+    expect(reducer(s, { type: 'note/update', id: 'n1', text: 'x' })).toBe(s);
+    expect(reducer(s, { type: 'note/add', note: { id: 'long', text: 'x'.repeat(5000) } }).manifest.notes![1].text).toHaveLength(PART_NOTE_MAX);
+  });
+
+  it('saved views, fly-to', () => {
+    let s = initialState();
     s = reducer(s, { type: 'views/add', view: { name: 'Bore side', ...view } });
     s = reducer(s, { type: 'views/rename', index: 0, name: 'Top' });
     expect(s.manifest.views).toEqual([{ name: 'Top', ...view }]);
@@ -92,19 +106,19 @@ describe('callout store actions', () => {
     expect(s.flyTo).toBeNull();
   });
 
-  it('closing the part clears its callouts, notepad and views', () => {
+  it('closing the part clears its callouts, notes and views', () => {
     let s = reducer(initialState(), { type: 'file/added', file: { id: 'f0', name: 'a.step', type: 'step', bytes: 1 } });
     s = reducer(s, { type: 'callout/add', callout: callout() });
-    s = reducer(s, { type: 'notepad/set', text: 'x' });
+    s = reducer(s, { type: 'note/add', note: { id: 'n1', text: 'x' } });
     s = reducer(s, { type: 'file/removed', id: 'f0' });
     expect(s.manifest.callouts).toEqual([]);
-    expect(s.manifest.notepad).toBe('');
+    expect(s.manifest.notes).toEqual([]);
   });
 });
 
 describe('callouts in packages', () => {
   const brotli = createRequire(import.meta.url)('brotli-wasm') as BrotliModule;
-  it('a package with callouts, a notepad, named views and an opening view decodes the same', async () => {
+  it('a package with callouts, notes, named views and an opening view decodes the same', async () => {
     const manifest = {
       v: 1 as const,
       title: 'Part 1234 Rev B — 2 callouts',
@@ -113,7 +127,7 @@ describe('callouts in packages', () => {
       views: [{ name: 'Bore side', ...view }],
       start: { name: 'Opening view', ...view, ortho: false },
       callouts: [callout(), callout({ id: 'c2', n: 2, kind: 'note', tool: undefined, refs: [], value: undefined, tol: undefined, severity: 'info', note: 'Check burr', by: 'machinist' })],
-      notepad: 'Material 6061-T6.\nDeburr all edges.',
+      notes: [{ id: 'n1', text: 'Material 6061-T6.' }, { id: 'n2', text: 'Deburr all edges.\nBreak sharp corners.' }],
       replies: [],
     };
     const { tool: _t, ...noteWithoutTool } = manifest.callouts[1];
@@ -123,7 +137,19 @@ describe('callouts in packages', () => {
     expect(content.manifest).toEqual(manifest);
   });
 
-  it('M5-style manifests (no callouts or notepad) encode exactly as before', () => {
+  it('older parts\' notes, one block of text, open as one note per line', () => {
+    const old = '{"v":1,"title":"T","units":{"display":"mm","decimals":3},"files":[],"views":[],"callouts":[],"notepad":"Material 6061-T6\\n\\n  Deburr all edges\\r\\nQty 12\\n","replies":[]}';
+    const m = parseManifest(old);
+    expect(m.notes).toEqual([{ id: 'n1', text: 'Material 6061-T6' }, { id: 'n2', text: 'Deburr all edges' }, { id: 'n3', text: 'Qty 12' }]);
+    // Saved again, they're a list.
+    const saved = JSON.parse(manifestJson(m));
+    expect(saved.notepad).toBeUndefined();
+    expect(saved.notes).toEqual(m.notes);
+    // Bad entries in a list are dropped.
+    expect(parseManifest('{"v":1,"title":"T","units":{"display":"mm","decimals":3},"files":[],"notes":[{"id":"a","text":"ok"},{"id":"a","text":"same id"},{"text":"no id"},{"id":"b","text":" "},null],"replies":[]}').notes).toEqual([{ id: 'a', text: 'ok' }]);
+  });
+
+  it('M5-style manifests (no callouts or notes) encode exactly as before', () => {
     const m5 = '{"v":1,"title":"T","units":{"display":"mm","decimals":3},"files":[],"views":[],"callouts":[],"replies":[]}';
     expect(manifestJson(parseManifest(m5))).toBe(m5);
   });

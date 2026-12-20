@@ -51,8 +51,8 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
   const units = useStore((s) => s.sessionUnits);
   const savedViews = useStore((s) => s.manifest.views);
   const callouts = useStore((s) => s.manifest.callouts);
-  const notepad = useStore((s) => s.manifest.notepad);
-  const extras = { views: savedViews ?? [], callouts: callouts ?? [], notepad: notepad ?? '' };
+  const notes = useStore((s) => s.manifest.notes);
+  const extras = { views: savedViews ?? [], callouts: callouts ?? [], notes: notes ?? [] };
   // Spec: the link title defaults to the file name and the callout count ("Part 1234 — 3 callouts").
   const [draft, setDraft] = useState(() => {
     const n = store.getState().manifest.callouts?.length ?? 0;
@@ -96,7 +96,7 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
           views: extras.views,
           ...(view ? { start: { name: 'Opening view', ...view } } : {}),
           callouts: extras.callouts,
-          ...(extras.notepad ? { notepad: extras.notepad } : {}),
+          ...(extras.notes.length ? { notes: extras.notes } : {}),
           ...(brand ? { brand } : {}),
           ...(origin ? { origin } : {}),
           ...(showcase ? { showcase: true } : {}),
@@ -115,7 +115,7 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
       clearTimeout(t);
       ac.abort();
     };
-  }, [draft, partKey, defaultView, defaultSplit, showcase, brand, origin, units.display, units.decimals, savedViews, callouts, notepad, pack]);
+  }, [draft, partKey, defaultView, defaultSplit, showcase, brand, origin, units.display, units.decimals, savedViews, callouts, notes, pack]);
 
   const commitTitle = () => store.dispatch({ type: 'title/set', title: draft });
   const url = status.kind === 'ready' ? `${linkBase()}#${status.result.fragment}` : '';

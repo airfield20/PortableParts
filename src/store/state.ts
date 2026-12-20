@@ -45,6 +45,12 @@ export interface ManifestFile {
 }
 
 /** A saved camera view (spec: Manifest "views"). Lengths in mm. */
+/** One of the part's general notes. */
+export interface Note {
+  id: string;
+  text: string;
+}
+
 export interface SavedView {
   name: string;
   /** Camera position; for an orthographic view, where a perspective camera would show the same size. */
@@ -64,8 +70,8 @@ export interface Manifest {
   start?: SavedView;
   /** Callouts and free notes (M8). */
   callouts?: Callout[];
-  /** The author's general notes for the machinist (M8). */
-  notepad?: string;
+  /** The author's general notes for the machinist, a list (owner, 2026-12-19; M8 had one block of text). */
+  notes?: Note[];
   /** The zero point (user request); none: the part's box corner at X, Y and Z min. */
   origin?: ZeroPoint;
   /** The author's icon, page title and theme (user request); shown in every copy of the part. */
@@ -116,7 +122,7 @@ export interface CalloutUi {
   panel: boolean;
   /** Callout being edited in the editor dialog. */
   editing: string | null;
-  /** Machinist's notepad box. */
+  /** The notes list is open (closed, the Notes button shows how many there are). */
   notepad: boolean;
 }
 
@@ -229,6 +235,8 @@ export interface State {
   flyTo: { view: SavedView | 'iso'; seq: number } | null;
   tasks: Task[];
   notices: Notice[];
+  /** Live editing: the names of the others who have this Cloud part open (empty when alone or not live). */
+  liveOthers: string[];
 }
 
 export const initialState = (): State => ({
@@ -253,6 +261,7 @@ export const initialState = (): State => ({
   flyTo: null,
   tasks: [],
   notices: [],
+  liveOthers: [],
 });
 
 export type Action =
@@ -273,13 +282,16 @@ export type Action =
   | { type: 'mode/set'; mode: 'author' | 'view' }
   | { type: 'part/source'; source: State['partSource'] }
   | { type: 'view/open'; view: SavedView | null }
-  | { type: 'manifest/extras'; views: SavedView[]; start?: SavedView; callouts: Callout[]; notepad?: string; replies: unknown[] }
+  | { type: 'manifest/extras'; views: SavedView[]; start?: SavedView; callouts: Callout[]; notes?: Note[]; replies: unknown[] }
   | { type: 'callout/add'; callout: Callout }
   | { type: 'callout/update'; id: string; patch: Partial<Omit<Callout, 'id' | 'n'>> }
   | { type: 'callout/remove'; id: string }
   | { type: 'callout/move'; id: string; to: number }
   | { type: 'callout/ui'; ui: Partial<CalloutUi> }
-  | { type: 'notepad/set'; text: string }
+  | { type: 'note/add'; note: Note }
+  | { type: 'note/update'; id: string; text: string }
+  | { type: 'note/remove'; id: string }
+  | { type: 'live/others'; names: string[] }
   | { type: 'views/add'; view: SavedView }
   | { type: 'views/rename'; index: number; name: string }
   | { type: 'views/remove'; index: number }
@@ -341,7 +353,7 @@ export function reducer(state: State, action: Action): State {
       if (state.manifest.files.length === 1 && state.manifest.files[0].id === action.id) {
         state = {
           ...state,
-          manifest: { ...state.manifest, callouts: [], notepad: '', views: [], start: undefined },
+          manifest: { ...state.manifest, callouts: [], notes: [], views: [], start: undefined },
           calloutUi: { ...state.calloutUi, selected: null, editing: null },
         };
       }
@@ -419,7 +431,7 @@ export function reducer(state: State, action: Action): State {
     case 'manifest/extras':
       return {
         ...state,
-        manifest: { ...state.manifest, views: action.views, start: action.start, callouts: renumber(action.callouts), notepad: action.notepad ?? '', replies: action.replies },
+        manifest: { ...state.manifest, views: action.views, start: action.start, callouts: renumber(action.callouts), notes: action.notes ?? [], replies: action.replies },
         calloutUi: { ...state.calloutUi, selected: null, editing: null, visible: true, notepad: true },
       };
     case 'callout/add': {
@@ -458,8 +470,27 @@ export function reducer(state: State, action: Action): State {
     }
     case 'callout/ui':
       return { ...state, calloutUi: { ...state.calloutUi, ...action.ui } };
-    case 'notepad/set':
-      return { ...state, manifest: { ...state.manifest, notepad: action.text.slice(0, NOTEPAD_MAX) } };
+    case 'note/add': {
+      // A note with the same ID is replaced (live editing replays changes over a saved copy).
+      const notes = state.manifest.notes ?? [];
+      const note = { id: action.note.id, text: action.note.text.slice(0, PART_NOTE_MAX) };
+      const at = notes.findIndex((n) => n.id === note.id);
+      if (at < 0 && notes.length >= NOTES_MAX) return state;
+      const next = at < 0 ? [...notes, note] : notes.map((n, i) => (i === at ? note : n));
+      return { ...state, manifest: { ...state.manifest, notes: next } };
+    }
+    case 'note/update': {
+      const notes = state.manifest.notes ?? [];
+      if (!notes.some((n) => n.id === action.id)) return state;
+      return { ...state, manifest: { ...state.manifest, notes: notes.map((n) => (n.id === action.id ? { ...n, text: action.text.slice(0, PART_NOTE_MAX) } : n)) } };
+    }
+    case 'note/remove': {
+      const notes = state.manifest.notes ?? [];
+      if (!notes.some((n) => n.id === action.id)) return state;
+      return { ...state, manifest: { ...state.manifest, notes: notes.filter((n) => n.id !== action.id) } };
+    }
+    case 'live/others':
+      return { ...state, liveOthers: action.names };
     case 'views/add':
       return { ...state, manifest: { ...state.manifest, views: [...(state.manifest.views ?? []), action.view] } };
     case 'views/rename':
@@ -598,8 +629,24 @@ export function hasModelFile(state: State): boolean {
   return state.manifest.files.some((f) => f.type !== 'pdf' && f.type !== 'image' && f.type !== 'dxf' && f.type !== 'drawing');
 }
 
-/** The general notepad's length limit (characters). */
-export const NOTEPAD_MAX = 4000;
+/** A note's length limit (characters), and how many notes a part may have. */
+export const PART_NOTE_MAX = 1000;
+export const NOTES_MAX = 100;
+
+/** A new note's ID. */
+export function noteId(): string {
+  return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+/** Older parts kept their notes as one block of text: one note per line, blank lines dropped. */
+export function notesFromText(text: string): Note[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, NOTES_MAX)
+    .map((line, i) => ({ id: `n${i + 1}`, text: line.slice(0, PART_NOTE_MAX) }));
+}
 
 export function lastPick(state: State): PickResult | null {
   return state.measure.picks[state.measure.picks.length - 1] ?? null;

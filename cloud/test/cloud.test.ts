@@ -926,8 +926,10 @@ describe("live editing in Team accounts", () => {
 		a.ws!.send(JSON.stringify({ t: "op", id: "x1", op: { type: "callout/add", callout } }));
 		expect(await a.next!("ack")).toMatchObject({ id: "x1", seq: 1 });
 		expect(await b.next!("op")).toMatchObject({ seq: 1, op: { type: "callout/add", callout } });
-		b.ws!.send(JSON.stringify({ t: "op", id: "y1", op: { type: "notepad/set", text: "Deburr all edges." } }));
-		expect(await a.next!("op")).toMatchObject({ seq: 2, op: { type: "notepad/set", text: "Deburr all edges." } });
+		b.ws!.send(JSON.stringify({ t: "op", id: "y1", op: { type: "note/add", note: { id: "n1", text: "Deburr all edges." } } }));
+		expect(await a.next!("op")).toMatchObject({ seq: 2, op: { type: "note/add", note: { id: "n1", text: "Deburr all edges." } } });
+		// The old single-text notes aren't shared any more.
+		b.ws!.send(JSON.stringify({ t: "op", id: "y2", op: { type: "notepad/set", text: "Old" } }));
 		// Anything else is ignored (only callouts and notes are shared so far).
 		a.ws!.send(JSON.stringify({ t: "op", id: "x2", op: { type: "zero/moved", offset: [1, 2, 3] } }));
 		a.ws!.send("not json");
@@ -935,7 +937,7 @@ describe("live editing in Team accounts", () => {
 		// A latecomer gets every change so far, in order.
 		const c = await connect(part.id, ana);
 		const log = (await c.next!("log")) as { epoch: string; ops: { seq: number; op: { type: string } }[] };
-		expect(log.ops.map((o) => [o.seq, o.op.type])).toEqual([[1, "callout/add"], [2, "notepad/set"]]);
+		expect(log.ops.map((o) => [o.seq, o.op.type])).toEqual([[1, "callout/add"], [2, "note/add"]]);
 		a.ws!.close();
 		b.ws!.close();
 		c.ws!.close();

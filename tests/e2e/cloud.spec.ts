@@ -141,12 +141,12 @@ test('the owner\'s edits to a Cloud part autosave under the same link; the tab r
   const status = page.getByTestId('cloud-save');
   await expect(status).toHaveText(/Saved/);
   // An edit autosaves 10 seconds later.
-  await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'notepad/set', text: 'Deburr all edges.' }));
+  await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'note/add', note: { id: 'n1', text: 'Deburr all edges.' } }));
   await expect(status).toHaveText(/Unsaved changes/);
   await expect(status).toHaveText(/Saved/, { timeout: 20_000 });
   expect(saves).toHaveLength(1);
   // Hiding the tab saves at once, in the same editing session, without another thumbnail.
-  await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'notepad/set', text: 'Deburr all edges. Break sharp corners.' }));
+  await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'note/add', note: { id: 'n2', text: 'Break sharp corners.' } }));
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
@@ -159,7 +159,7 @@ test('the owner\'s edits to a Cloud part autosave under the same link; the tab r
   const bytes = new Uint8Array(await (form.get('package') as File).arrayBuffer());
   const container = brotliDecompressSync(bytes.subarray(2));
   const manifest = JSON.parse(container.subarray(4, 4 + container.readUInt32LE()).toString('utf8'));
-  expect(manifest.notepad).toBe('Deburr all edges.');
+  expect(manifest.notes).toEqual([{ id: 'n1', text: 'Deburr all edges.' }]);
   // The project's branding is shown, not saved into the part.
   expect(manifest.brand?.title).not.toBe('Gearbox Co');
   expect((form.get('thumbnail') as File).type).toBe('image/jpeg');
@@ -560,7 +560,7 @@ test('live editing in a Team account: who else has the part open, and their call
   // The part's room (cloud/src/room.ts), played by the test: Ben already has the part open and has added a callout.
   const fromAna: Record<string, any>[] = [];
   let room!: import('@playwright/test').WebSocketRoute;
-  const benCallout = { id: 'ben1', n: 1, type: 'note', name: 'Check the bore', text: 'Check the bore', value: '', anchor: null, pin: null };
+  const benCallout = { id: 'ben1', n: 1, kind: 'note', refs: [], anchor: [0, 0, 12], note: 'Check the bore', name: 'Check the bore', severity: 'info', view: { cam: [1, 1, 1], target: [0, 0, 0], ortho: true }, by: 'author' };
   await page.routeWebSocket(`wss://cloud.portable.parts/api/parts/${PART_ID}/live`, (ws) => {
     room = ws;
     ws.onMessage((m) => {
@@ -572,6 +572,8 @@ test('live editing in a Team account: who else has the part open, and their call
     ws.send(JSON.stringify({ t: 'people', people: [{ id: 'ana', name: 'Ana Lima' }, { id: 'ben', name: 'Ben Ortiz' }] }));
   });
 
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
   await openApp(page, `${origin}/p/${PART_ID}?author`);
   await expect(page.getByTestId('file-detected')).toBeVisible();
   const chip = page.getByTestId('live-chip');
@@ -580,25 +582,50 @@ test('live editing in a Team account: who else has the part open, and their call
   // Ben's callout from before Ana joined.
   await expect.poll(() => page.evaluate(() => (window as any).__csvStore.getState().manifest.callouts?.map((c: any) => c.name))).toEqual(['Check the bore']);
 
-  // Ana's note goes to the room (typing is sent at most every 200 ms, as one change).
-  await page.evaluate(() => {
-    const store = (window as any).__csvStore;
-    for (const text of ['D', 'De', 'Deburr', 'Deburr all edges.']) store.dispatch({ type: 'notepad/set', text });
-  });
+  // Ana's note goes to the room: added through the Notes list; quick edits of one note go as one change.
+  if (!(await page.getByTestId('note-add').isVisible())) await page.getByTestId('notes-toggle').click();
+  await page.getByTestId('note-add').click();
+  await page.getByTestId('note-input').fill('Deburr');
+  await page.getByTestId('note-input').press('Enter');
   await expect.poll(() => fromAna.length).toBe(1);
-  expect(fromAna[0]).toMatchObject({ t: 'op', op: { type: 'notepad/set', text: 'Deburr all edges.' } });
+  expect(fromAna[0]).toMatchObject({ t: 'op', op: { type: 'note/add', note: { text: 'Deburr' } } });
+  const noteId = fromAna[0].op.note.id;
+  await page.evaluate((id) => {
+    const store = (window as any).__csvStore;
+    for (const text of ['Deburr a', 'Deburr all', 'Deburr all edges.']) store.dispatch({ type: 'note/update', id, text });
+  }, noteId);
+  await expect.poll(() => fromAna.length).toBe(2);
+  expect(fromAna[1]).toMatchObject({ t: 'op', op: { type: 'note/update', id: noteId, text: 'Deburr all edges.' } });
+  // Moving the zero waits while someone else has the part open.
+  const openPanel = async () => {
+    if (!(await page.getByTestId('author-panel').isVisible())) await page.getByTestId('callouts-panel-toggle').click();
+  };
+  await openPanel();
+  await expect(page.getByTestId('zero-box')).toBeDisabled();
+  await expect(page.getByTestId('zero-pick')).toBeDisabled();
+  await expect(page.getByTestId('zero-blocked')).toHaveText(/^Ben Ortiz also has this part open/);
   // Personal actions stay in this browser.
   await page.evaluate(() => (window as any).__csvStore.dispatch({ type: 'callout/ui', ui: { selected: 'ben1' } }));
 
+  // A broken change from another browser is dropped instead of breaking the page.
+  room.send(JSON.stringify({ t: 'op', seq: 19, from: 'ben', op: { type: 'callout/add', callout: { id: 'bad', name: 'No kind or refs' } } }));
+  room.send(JSON.stringify({ t: 'op', seq: 20, from: 'ben', op: { type: 'callout/update', id: 'ben1', patch: { refs: null } } }));
+
   // Ben renames his callout and leaves.
-  room.send(JSON.stringify({ t: 'op', seq: 20, from: 'ben', op: { type: 'callout/update', id: 'ben1', patch: { name: 'Check the bore twice' } } }));
+  room.send(JSON.stringify({ t: 'op', seq: 21, from: 'ben', op: { type: 'callout/update', id: 'ben1', patch: { name: 'Check the bore twice' } } }));
   await expect.poll(() => page.evaluate(() => (window as any).__csvStore.getState().manifest.callouts?.[0]?.name)).toBe('Check the bore twice');
   room.send(JSON.stringify({ t: 'people', people: [{ id: 'ana', name: 'Ana Lima' }] }));
   await expect(chip).toHaveText('Live');
-  expect(fromAna.length).toBe(1);
+  expect(fromAna.length).toBe(2);
   // Ben's change came from the room: it isn't sent back.
   await page.waitForTimeout(400);
-  expect(fromAna.length).toBe(1);
+  expect(fromAna.length).toBe(2);
+  // Alone again: the zero can move.
+  await openPanel();
+  await expect(page.getByTestId('zero-box')).toBeEnabled();
+  await expect(page.getByTestId('zero-blocked')).toHaveCount(0);
+  await expect(page.getByTestId('callout-list').locator('li')).toHaveCount(1);
+  expect(errors).toEqual([]);
 });
 
 test.describe('Portable Parts Cloud in the app', () => {

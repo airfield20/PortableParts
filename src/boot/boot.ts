@@ -81,7 +81,7 @@ async function openDecoded(manifest: Manifest, bytes: Map<string, Uint8Array>, d
   // The author's icon, title and theme come with the part (none: the Portable Parts defaults).
   store.dispatch({ type: 'brand/set', brand: manifest.brand });
   store.dispatch({ type: 'origin/set', origin: manifest.origin });
-  store.dispatch({ type: 'manifest/extras', views, start, callouts: manifest.callouts ?? [], notepad: manifest.notepad ?? '', replies: manifest.replies ?? [] });
+  store.dispatch({ type: 'manifest/extras', views, start, callouts: manifest.callouts ?? [], notes: manifest.notes ?? [], replies: manifest.replies ?? [] });
   store.dispatch({ type: 'view/open', view: start ?? null });
   // The author chose model only: the part opens with just the model, its zero and the view cube.
   store.dispatch({ type: 'manifest/showcase', on: !!manifest.showcase });

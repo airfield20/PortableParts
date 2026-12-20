@@ -20,7 +20,7 @@ Both are a viewer page from portable.parts with the part added; the script downl
 with --viewer. It also prints a portable.parts link with the part inside, which opens it too.
 
 Options: --units mm|in, --decimals N, --open-print (open on the first print, beside the model),
---notes "text" (the part's notepad).
+--notes "text" (the part's notes, one per line).
 """
 import argparse
 import base64
@@ -48,8 +48,9 @@ def package_text(title, files, units="mm", decimals=3, open_print=False, notes="
         "views": [],
         "callouts": [],
     }
-    if notes:
-        manifest["notepad"] = notes[:4000]
+    lines = [line.strip() for line in notes.splitlines() if line.strip()][:100]
+    if lines:
+        manifest["notes"] = [{"id": "n%d" % (i + 1), "text": line[:1000]} for i, line in enumerate(lines)]
     prints = [f["id"] for f in manifest["files"] if f["type"] != "step"]
     if open_print and prints:
         manifest["defaultView"] = prints[0]
@@ -84,7 +85,7 @@ def main(argv=None):
     ap.add_argument("--units", choices=["mm", "in"], default="mm")
     ap.add_argument("--decimals", type=int, default=3)
     ap.add_argument("--open-print", action="store_true", help="open on the first print, beside the model")
-    ap.add_argument("--notes", default="", help="the part's notepad text")
+    ap.add_argument("--notes", default="", help="the part's notes, one per line")
     ap.add_argument("--web", action="store_true", help="make the web file (about 1 MB plus the part, needs internet) for viewing in a chat window")
     ap.add_argument("--viewer", metavar="VIEWER_HTML", help="a saved copy of the viewer page (default: download it from portable.parts)")
     ap.add_argument("--out", help="folder for the result (default: the STEP file's folder)")

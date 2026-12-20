@@ -68,7 +68,7 @@ UTF-8 JSON. Writers should keep the key order below, so the same part always enc
   "views": [ … ],
   "start": { … },
   "callouts": [ … ],
-  "notepad": "…",
+  "notes": [ { "id": "n1", "text": "Material 6061-T6" } ],
   "brand": { … },
   "origin": { "p": [0, 0, 0], "label": "Corner" },
   "defaultView": "model",
@@ -87,7 +87,7 @@ UTF-8 JSON. Writers should keep the key order below, so the same part always enc
 | `views` | yes | Named camera views (§5.3); may be empty. |
 | `start` | no | The view the part opens on (§5.3). |
 | `callouts` | yes | Callouts and notes (§5.4); may be empty. |
-| `notepad` | no | The author's general notes, plain text, up to 4,000 characters. |
+| `notes` | no | The author's general notes, a list: each has a unique `id` and its `text` (plain text, up to 1,000 characters), at most 100. Older parts have `notepad` instead, one block of plain text: readers show each non-blank line as a note, and writers write `notes`. |
 | `brand` | no | The author's `title`, `icon` (a `data:image/png` or `data:image/webp` URL) and `theme`. |
 | `origin` | no | The zero point measurements are read from: `p` in mm, plus a `label`. Absent: the model's bounding-box corner at X, Y and Z minimum. |
 | `defaultView` | no | What opens first: `"model"`, or a print's file `id`. |

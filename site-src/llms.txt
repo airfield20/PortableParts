@@ -8,7 +8,7 @@ Don't try to upload files into the web app; build the part directly with this sc
 
 - Script: https://portable.parts/tools/make-ppart.py
 - Run: `python make-ppart.py model.step [print.pdf drawing.dxf photo.png ...] --title "Part name"`
-- Options: `--web`, `--viewer VIEWER_HTML`, `--units mm|in`, `--decimals N`, `--open-print` (open on the first print beside the model), `--notes "text"`, `--out FOLDER`.
+- Options: `--web`, `--viewer VIEWER_HTML`, `--units mm|in`, `--decimals N`, `--open-print` (open on the first print beside the model), `--notes "text"` (one note per line), `--out FOLDER`.
 
 ### Which file to make
 

@@ -245,8 +245,18 @@ export function LivePresence() {
   const [status, setStatus] = useState<LiveStatus | null>(null);
   useEffect(() => {
     if (!on || !part) return;
-    return startLive(part.id, store, setStatus);
+    const stop = startLive(part.id, store, setStatus);
+    return () => {
+      stop();
+      store.dispatch({ type: 'live/others', names: [] });
+    };
   }, [on, part?.id]);
+  // Who else has the part open, for what can't be done together (moving the zero). While reconnecting,
+  // the last known list stands.
+  const othersKey = status?.state === 'live' ? JSON.stringify(status.people.filter((p) => p.id !== status.you).map((p) => p.name)) : null;
+  useEffect(() => {
+    if (othersKey !== null) store.dispatch({ type: 'live/others', names: JSON.parse(othersKey) });
+  }, [othersKey]);
   if (!on || !status) return null;
   const others = status.people.filter((p) => p.id !== status.you);
   const names = others.map((p) => p.name);

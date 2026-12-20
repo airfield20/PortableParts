@@ -80,7 +80,7 @@ async function makeSite(page: Page) {
   await page.evaluate((print) => {
     const view = { cam: [100, -100, 80], target: [0, 0, 0], ortho: true };
     const c = (id: string, n: number, over: object) => ({ id, n, kind: 'note', refs: [], anchor: [0, 0, 12], note: `note ${n}`, severity: 'info', view, by: 'author', ...over });
-    (globalThis as any).__csvStore.dispatch({ type: 'manifest/extras', views: [], callouts: [c('a', 1, {}), c('b', 2, { on3d: false, pin: { file: print, page: 1, xy: [0.5, 0.5] } })], notepad: '', replies: [] });
+    (globalThis as any).__csvStore.dispatch({ type: 'manifest/extras', views: [], callouts: [c('a', 1, {}), c('b', 2, { on3d: false, pin: { file: print, page: 1, xy: [0.5, 0.5] } })], notes: [], replies: [] });
   }, print);
   // Share: links by default, explained; packing makes it big.
   await page.getByTestId('share-open').click();

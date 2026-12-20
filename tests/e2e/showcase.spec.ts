@@ -32,7 +32,7 @@ for (const target of targets.filter((t) => t.name === 'single-file')) {
         (globalThis as any).__csvStore.dispatch({
           type: 'manifest/extras',
           views: [],
-          notepad: '',
+          notes: [],
           replies: [],
           callouts: [{ id: 'c1', n: 1, kind: 'note', refs: [], anchor: [0, 0, 12], note: '', name: 'Bore', severity: 'info', view: { cam: [1, 1, 1], target: [0, 0, 0], ortho: true }, by: 'author' }],
         }),

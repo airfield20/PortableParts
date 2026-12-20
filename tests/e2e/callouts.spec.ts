@@ -52,7 +52,29 @@ async function authorFlange(page: Page, url: string): Promise<{ link: string }> 
 
   await expect(page.getByTestId('callout-list').locator('li')).toHaveCount(3);
   await expect(balloons(page)).toHaveCount(3);
-  await page.getByTestId('notepad-edit').fill('Material 6061-T6\nDeburr all edges\nQty 12');
+  // Notes: a list under the camera controls (owner, 2026-12-19). Add three, edit one, delete one.
+  if (!(await page.getByTestId('note-add').isVisible())) await page.getByTestId('notes-toggle').click();
+  for (const text of ['Material 6061-T6', 'Deburr all edges', 'Anodize']) {
+    await page.getByTestId('note-add').click();
+    await page.getByTestId('note-input').fill(text);
+    await page.getByTestId('note-input').press('Enter');
+  }
+  await page.getByTestId('note-edit').nth(2).click();
+  await page.getByTestId('note-input').fill('Qty 12');
+  await page.getByTestId('note-save').click();
+  await page.getByTestId('note-add').click();
+  await page.getByTestId('note-input').fill('Typed, then cancelled');
+  await page.getByTestId('note-cancel').click();
+  await page.getByTestId('note-add').click();
+  await page.getByTestId('note-input').fill('Remove me');
+  await page.getByTestId('note-save').click();
+  await expect(page.getByTestId('note-text')).toHaveText(['Material 6061-T6', 'Deburr all edges', 'Qty 12', 'Remove me']);
+  await page.getByTestId('note-delete').nth(3).click();
+  await expect(page.getByTestId('note-text')).toHaveText(['Material 6061-T6', 'Deburr all edges', 'Qty 12']);
+  // Closed, the button shows how many there are.
+  await page.getByTestId('notes-toggle').click();
+  await expect(page.getByTestId('notes-count')).toHaveText('3');
+  await expect(page.getByTestId('notes-list')).toHaveCount(0);
   await page.getByTestId('view-save').click();
   await page.getByTestId('view-name-0').fill('Bore side');
   await page.getByTestId('tool-smart').click();
@@ -118,10 +140,13 @@ for (const target of targets) {
       await m.getByTestId('callouts-toggle-all').tap();
       await expect(balloons(m)).toHaveCount(3);
 
-      // The notepad: folded on a phone; "Notes" opens it.
-      await expect(m.getByTestId('notepad-text')).toHaveCount(0);
-      await m.getByTestId('notepad-toggle').tap();
-      await expect(m.getByTestId('notepad-text')).toHaveText('Material 6061-T6\nDeburr all edges\nQty 12');
+      // The notes: folded on a phone, with their number; "Notes" opens the list, read-only.
+      await expect(m.getByTestId('notes-list')).toHaveCount(0);
+      await expect(m.getByTestId('notes-count')).toHaveText('3');
+      await m.getByTestId('notes-toggle').tap();
+      await expect(m.getByTestId('note-text')).toHaveText(['Material 6061-T6', 'Deburr all edges', 'Qty 12']);
+      await expect(m.getByTestId('note-edit')).toHaveCount(0);
+      await expect(m.getByTestId('note-add')).toHaveCount(0);
 
       // Saved views (V-7).
       await m.getByTestId('views-toggle').tap();
@@ -130,7 +155,7 @@ for (const target of targets) {
       await phone.close();
     });
 
-    test('the machinist can add and edit a callout too; the desktop notepad shows and hides', async ({ page, isMobile }) => {
+    test('the machinist can add and edit a callout too; the desktop notes show and hide', async ({ page, isMobile }) => {
       test.skip(isMobile, 'desktop');
       test.setTimeout(150_000);
       const { link } = await authorFlange(page, target.url());
@@ -138,9 +163,11 @@ for (const target of targets) {
       await page.reload();
       await page.waitForSelector('html[data-ready=true]');
       await expect(page.getByTestId('callout-strip')).toBeVisible({ timeout: 40_000 });
-      await expect(page.getByTestId('notepad-text')).toBeVisible();
-      await page.getByTestId('notepad-toggle').click();
-      await expect(page.getByTestId('notepad-text')).toHaveCount(0);
+      await expect(page.getByTestId('notes-list')).toBeVisible();
+      await expect(page.getByTestId('notes-count')).toHaveCount(0);
+      await page.getByTestId('notes-toggle').click();
+      await expect(page.getByTestId('notes-list')).toHaveCount(0);
+      await expect(page.getByTestId('notes-count')).toHaveText('3');
 
       // Add one: a measurement, then Add callout.
       await expect.poll(() => page.evaluate(() => (globalThis as any).__csvViewer?.stats().kind), { timeout: 40_000 }).toBe('model');

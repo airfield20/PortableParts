@@ -22,7 +22,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 /** The changes shared in this first step (the app's store actions). */
-export const SHARED_ACTIONS = new Set(["callout/add", "callout/update", "callout/remove", "callout/move", "notepad/set"]);
+export const SHARED_ACTIONS = new Set(["callout/add", "callout/update", "callout/remove", "callout/move", "note/add", "note/update", "note/remove"]);
 /** Changes kept for latecomers; older ones are dropped (everyone has saved them by then). */
 const LOG_LIMIT = 2000;
 /** The largest message a browser may send (a callout with its anchor is a few KB). */

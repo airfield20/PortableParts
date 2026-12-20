@@ -17,6 +17,17 @@ const view = async (page: Page, v: string) => {
 
 for (const target of targets) {
   test.describe(`${target.name} build · measuring`, () => {
+    test('the × on the tool card goes back to the Smart tool', async ({ page }) => {
+      await openApp(page, target.url());
+      await openStep(page, 'cube_hole_AP214IS.step');
+      await page.getByTestId('tool-hole').click();
+      await expect(page.getByTestId('result-tool')).toContainText('Hole');
+      await page.getByTestId('result-clear').click();
+      await expect(page.getByTestId('result-card')).toHaveCount(0);
+      await expect(page.getByTestId('tool-smart')).toHaveAttribute('aria-pressed', 'true');
+      expect(await page.evaluate(() => (globalThis as any).__csvStore.getState().measure.tool)).toBe('smart');
+    });
+
     test('smart pick: one tap on the hole shows its diameter, with a dimension line', async ({ page, isMobile }) => {
       await openApp(page, target.url());
       await openStep(page, 'cube_hole_AP214IS.step');

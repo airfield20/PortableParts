@@ -1,15 +1,15 @@
 /**
  * M8 callout UI (spec: Callouts C-1 … C-5, C-7, C-8; Saved views V-7; user requests 2026-12-10):
  *   - CalloutEditor: note, tolerance, severity, the callout's view; opens for new callouts.
- *   - AuthorPanel: slide-in from the left in Author mode: notepad, callout list, saved views.
+ *   - AuthorPanel: slide-in from the left in Author mode: zero, callout list, saved views.
  *   - CalloutStrip: Machinist View's side-scrolling cards along the bottom, with Show all / Hide all.
  *   - NotepadBox and ViewsMenu: Machinist View, under the camera controls.
  * Machinists can add and edit callouts too (through the cards), but the cards are for reading.
  */
-import { setZero } from '../zero/moveZero';
+import { setZero, zeroBlocked } from '../zero/moveZero';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore } from '../store/store';
-import { NOTEPAD_MAX, shownCallouts, type Units } from '../store/state';
+import { PART_NOTE_MAX, NOTES_MAX, noteId, shownCallouts, type Units } from '../store/state';
 import { isPinnable, isPrintType } from '../prints/printImporter';
 import { NAME_MAX, NOTE_MAX, calloutTitle, isOn3d, toleranceText, type Callout, type Severity, type Tolerance } from '../callouts/model';
 import { setAllCallouts, showCallout, startPinning } from '../callouts/actions';
@@ -277,14 +277,13 @@ export function AuthorPanel() {
   const open = useStore((s) => s.calloutUi.panel);
   const callouts = useStore(shownCallouts);
   const views = useStore((s) => s.manifest.views) ?? [];
-  const notepad = useStore((s) => s.manifest.notepad) ?? '';
   const selected = useStore((s) => s.calloutUi.selected);
   const visible = useStore((s) => s.calloutUi.visible);
   const units = useStore((s) => s.sessionUnits);
   if (!open) return null;
   const close = () => store.dispatch({ type: 'callout/ui', ui: { panel: false } });
   return (
-    <aside class="author-panel" aria-label="Callouts, notes and views" data-testid="author-panel">
+    <aside class="author-panel" aria-label="Zero, callouts and views" data-testid="author-panel">
       <div class="ap-head">
         <h2>Callouts and notes</h2>
         <button type="button" class="btn icon small" aria-label="Close panel" onClick={close} data-testid="author-panel-close">
@@ -293,18 +292,6 @@ export function AuthorPanel() {
       </div>
 
       <ZeroSection />
-
-      <section class="ap-section">
-        <h3>Notes for the machinist</h3>
-        <textarea
-          rows={4}
-          maxLength={NOTEPAD_MAX}
-          value={notepad}
-          placeholder="General notes: material, finish, quantity, anything not tied to one feature."
-          onInput={(e) => store.dispatch({ type: 'notepad/set', text: e.currentTarget.value })}
-          data-testid="notepad-edit"
-        />
-      </section>
 
       <section class="ap-section">
         <div class="ap-row">
@@ -471,21 +458,114 @@ export function CalloutStrip() {
   );
 }
 
-/** The author's general notes, under the camera controls; can be hidden so it's not in the way. */
-export function NotepadBox() {
-  const text = useStore((s) => s.manifest.notepad) ?? '';
+/**
+ * The part's general notes (owner, 2026-12-19): a Notes button under the camera controls that shows how
+ * many there are, and opens a bulleted list. In Author mode each note can be edited or deleted, and
+ * notes added; the machinist (View mode) reads them. With live editing, each note is one change.
+ */
+export function NotesBox() {
+  const notes = useStore((s) => s.manifest.notes) ?? [];
   const shown = useStore((s) => s.calloutUi.notepad);
-  if (!text.trim()) return null;
+  const author = useStore((s) => s.mode === 'author');
+  const [editing, setEditing] = useState<string | null>(null);
+  if (!author && notes.length === 0) return null;
+  const toggle = () => store.dispatch({ type: 'callout/ui', ui: { notepad: !shown } });
   return (
-    <div class={`notepad-box ${shown ? '' : 'collapsed'}`} data-testid="notepad-box">
-      <button type="button" class="notepad-toggle" aria-expanded={shown} onClick={() => store.dispatch({ type: 'callout/ui', ui: { notepad: !shown } })} data-testid="notepad-toggle">
+    <div class={`notepad-box ${shown ? '' : 'collapsed'}`} data-testid="notes-box">
+      <button type="button" class="notepad-toggle" aria-expanded={shown} onClick={toggle} data-testid="notes-toggle">
         {shown ? 'Hide notes' : 'Notes'}
+        {!shown && notes.length > 0 && (
+          <span class="notes-count" aria-label={`, ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`} data-testid="notes-count">
+            {notes.length}
+          </span>
+        )}
       </button>
       {shown && (
-        <div class="notepad-text" data-testid="notepad-text">
-          {text}
+        <div class="notes-body">
+          {notes.length > 0 && (
+            <ul class="notes-list" data-testid="notes-list">
+              {notes.map((n) =>
+                editing === n.id ? (
+                  <li key={n.id} class="note-item editing">
+                    <NoteForm text={n.text} label="Save" onDone={(text) => {
+                      setEditing(null);
+                      if (text === null || text === n.text) return;
+                      store.dispatch(text ? { type: 'note/update', id: n.id, text } : { type: 'note/remove', id: n.id });
+                    }} />
+                  </li>
+                ) : (
+                  <li key={n.id} class="note-item" data-testid="note-item">
+                    <span class="note-text" data-testid="note-text">{n.text}</span>
+                    {author && (
+                      <span class="note-actions">
+                        <button type="button" class="btn icon small" aria-label="Edit note" title="Edit" onClick={() => setEditing(n.id)} data-testid="note-edit">
+                          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" /></svg>
+                        </button>
+                        <button type="button" class="btn icon small" aria-label="Delete note" title="Delete" onClick={() => store.dispatch({ type: 'note/remove', id: n.id })} data-testid="note-delete">
+                          ×
+                        </button>
+                      </span>
+                    )}
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          {author && notes.length === 0 && editing !== 'new' && <p class="notes-empty">No notes yet. Notes are for anything not tied to one feature: material, finish, quantity.</p>}
+          {author &&
+            (editing === 'new' ? (
+              <NoteForm text="" label="Add" onDone={(text) => {
+                setEditing(null);
+                if (text) store.dispatch({ type: 'note/add', note: { id: noteId(), text } });
+              }} />
+            ) : (
+              notes.length < NOTES_MAX && (
+                <button type="button" class="btn small notes-add" onClick={() => setEditing('new')} data-testid="note-add">
+                  Add note
+                </button>
+              )
+            ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Writing one note: Enter (or the button) keeps it, Escape (or Cancel) doesn't; Shift+Enter starts a new line. */
+function NoteForm({ text, label, onDone }: { text: string; label: string; onDone: (text: string | null) => void }) {
+  const [draft, setDraft] = useState(text);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  const done = () => onDone(draft.trim());
+  return (
+    <div class="note-form">
+      <textarea
+        ref={field}
+        rows={2}
+        maxLength={PART_NOTE_MAX}
+        value={draft}
+        placeholder="Material, finish, quantity…"
+        aria-label="Note"
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            done();
+          } else if (e.key === 'Escape') {
+            e.stopPropagation();
+            onDone(null);
+          }
+        }}
+        data-testid="note-input"
+      />
+      <div class="note-form-buttons">
+        <button type="button" class="btn small" onClick={() => onDone(null)} data-testid="note-cancel">
+          Cancel
+        </button>
+        <button type="button" class="btn small primary" onClick={done} data-testid="note-save">
+          {label}
+        </button>
+      </div>
     </div>
   );
 }
@@ -535,7 +615,9 @@ function ZeroSection() {
   const units = useStore((s) => s.sessionUnits);
   const geo = useStore(currentGeometry);
   const tool = useStore((s) => s.measure.tool);
+  const others = useStore((s) => s.liveOthers);
   if (!geo) return null;
+  const blocked = others.length > 0;
   const corners = boxCorners(geo);
   const current = origin ?? { p: corners[0].p, label: `${corners[0].label} (default)` };
   const match = corners.find((c) => origin && c.p.every((v, i) => Math.abs(v - origin.p[i]) < 1e-9));
@@ -555,6 +637,7 @@ function ZeroSection() {
             // Moves the STEP file's zero there too (src/zero/moveZero.ts).
             if (c) void setZero(c.key === corners[0].key ? undefined : { p: c.p, label: c.label });
           }}
+          disabled={blocked}
           data-testid="zero-box"
           aria-label="Zero at a corner of the part's box"
         >
@@ -568,6 +651,7 @@ function ZeroSection() {
         <button
           type="button"
           class={`btn small${tool === 'zero' ? ' on' : ''}`}
+          disabled={blocked}
           onClick={() => {
             store.dispatch({ type: 'measure/tool', tool: 'zero' });
             store.dispatch({ type: 'measure/picks', picks: [], hint: null });
@@ -577,6 +661,11 @@ function ZeroSection() {
           Pick on the model…
         </button>
       </div>
+      {blocked && (
+        <p class="share-note" data-testid="zero-blocked">
+          {zeroBlocked(others)}
+        </p>
+      )}
     </section>
   );
 }
