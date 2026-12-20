@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  blanksAlong,
+  mostPartsTurn,
+  piecesFor,
+  stockYield,
   bestTurn,
   defaultPlan,
   enclosingCircle,
@@ -105,7 +109,7 @@ describe('stock planning', () => {
   });
 
   it('starts from the leanest block, rounded up the way stock is sold', () => {
-    expect(defaultPlan(part, false)).toEqual({ shape: 'box', size: [62, 42, 12], turn: 0, facing: 1 });
+    expect(defaultPlan(part, false)).toEqual({ shape: 'box', size: [62, 42, 12], turn: 0, facing: 1, kerf: 2, grip: 0 });
     const inch = defaultPlan(part, true);
     expect(inch.size.map((s) => s / 25.4)).toEqual([2.4375, 1.6875, 0.5]);
     expect(roundUpStock(25.4, true)).toBeCloseTo(25.4, 9);
@@ -145,4 +149,68 @@ describe('stock planning', () => {
     s = reducer(s, { type: 'file/removed', id: 'a' });
     expect(s.manifest.stock).toBeUndefined();
   });
+
+  it('lays blanks along a length with cuts between, and a grip at one end', () => {
+    expect(blanksAlong(62, 62, 2)).toEqual({ n: 1, cuts: 0, leftover: 0 });
+    expect(blanksAlong(100, 30, 2)).toEqual({ n: 3, cuts: 3, leftover: 4 });
+    // The grip and the cut that frees the last blank come off the length first.
+    expect(blanksAlong(100, 30, 2, 10)).toEqual({ n: 2, cuts: 2, leftover: 36 });
+    expect(blanksAlong(20, 30, 2)).toEqual({ n: 0, cuts: 0, leftover: 20 });
+    // A cut that would leave less than its own width just eats the rest.
+    expect(blanksAlong(63, 62, 2)).toEqual({ n: 1, cuts: 1, leftover: 0 });
+  });
+
+  it('counts the parts from one piece, with a cut list and what is left', () => {
+    const plan = { shape: 'box' as const, size: [300, 100, 12], turn: 0, facing: 1, kerf: 2, grip: 0 };
+    const y = stockYield(part, plan);
+    expect(y.count).toBe(8);
+    expect(y.grid).toEqual([4, 2, 1]);
+    expect(y.blank).toEqual([62, 42, 12]);
+    expect(y.steps).toEqual([
+      { dir: 0, pieces: 1, each: 4, at: 62, cuts: 4, result: [62, 100, 12] },
+      { dir: 1, pieces: 4, each: 2, at: 42, cuts: 8, result: [62, 42, 12] },
+    ]);
+    expect(y.cuts).toBe(12);
+    expect(y.leftovers).toEqual([
+      { size: [44, 100, 12], count: 1, grip: false },
+      { size: [62, 12, 12], count: 4 },
+    ]);
+    expect(y.used).toBeCloseTo((8 * 24000) / (300 * 100 * 12), 9);
+    expect(stockYield(part, { ...plan, grip: 20 }).leftovers[0]).toEqual({ size: [44, 100, 12], count: 1, grip: true });
+    expect(stockYield(part, { ...plan, grip: 50 }).grid).toEqual([3, 2, 1]);
+    // A block gives layers through its thickness too.
+    expect(stockYield(part, { ...plan, size: [300, 100, 40] }).grid).toEqual([4, 2, 3]);
+    expect(stockYield(part, { ...plan, size: [50, 100, 12] }).count).toBe(0);
+  });
+
+  it('turns the part for the most parts, keeping its way when it ties', () => {
+    const plan = { shape: 'box' as const, size: [130, 62, 12], turn: 0, facing: 1, kerf: 2 };
+    expect(stockYield(part, plan).count).toBe(2);
+    const t = mostPartsTurn(part, plan);
+    expect(partSize(part, 'box', t)).toEqual([40, 60, 10]);
+    expect(stockYield(part, { ...plan, turn: t }).count).toBe(3);
+    expect(mostPartsTurn(part, { ...plan, size: [130, 130, 12] })).toBe(0);
+  });
+
+  it('counts blanks along a bar, and none when the bar is too thin', () => {
+    const bar = { shape: 'round' as const, size: [45, 130], turn: 0, facing: 1, kerf: 2 };
+    const y = stockYield(part, bar);
+    expect(y.count).toBe(2);
+    expect(y.steps).toEqual([{ dir: 1, pieces: 1, each: 2, at: 62, cuts: 2, result: [45, 62] }]);
+    expect(y.leftovers).toEqual([{ size: [45, 2], count: 1, grip: false }]);
+    expect(stockYield(part, { ...bar, size: [40, 130] }).count).toBe(0);
+  });
+
+  it('works out the pieces for a quantity', () => {
+    expect(piecesFor(40, 6)).toEqual({ pieces: 7, spare: 2 });
+    expect(piecesFor(12, 6)).toEqual({ pieces: 2, spare: 0 });
+    expect(piecesFor(5, 0)).toBeNull();
+  });
+
+  it('saves the cut, grip and quantity with the plan', () => {
+    const plan = { shape: 'box' as const, size: [300, 100, 12], turn: 1, facing: 1, kerf: 3.2, grip: 15, need: 40 };
+    expect(parseStockPlan(JSON.parse(JSON.stringify(stockJson(plan))))).toEqual(plan);
+    expect(parseStockPlan({ ...plan, kerf: -1, grip: 'x', need: 0.5 })).toEqual({ shape: 'box', size: [300, 100, 12], turn: 1, facing: 1 });
+  });
 });
+

@@ -74,7 +74,7 @@ UTF-8 JSON. Writers should keep the key order below, so the same part always enc
   "defaultView": "model",
   "defaultSplit": true,
   "showcase": true,
-  "stock": { "shape": "box", "size": [62, 42, 12], "turn": 0, "facing": 1 },
+  "stock": { "shape": "box", "size": [300, 100, 12], "turn": 0, "facing": 1, "kerf": 2, "grip": 0, "need": 40 },
   "replies": []
 }
 ```
@@ -94,7 +94,7 @@ UTF-8 JSON. Writers should keep the key order below, so the same part always enc
 | `defaultView` | no | What opens first: `"model"`, or a print's file `id`. |
 | `defaultSplit` | no | `true`: the print in `defaultView` opens beside the model. Only meaningful when `defaultView` is a print. |
 | `showcase` | no | `true`: opens in model-only view (just the model, its zero and the view cube). |
-| `stock` | no | The stock the part is made from. `shape` is `"box"` (a plate or block; `size` is length, width, thickness) or `"round"` (a bar; `size` is diameter, length), in mm, each above 0. `turn` is how the part sits: for a box, 0–5, which of the part's axes run along the stock's length, width and thickness, in the order XYZ, YXZ, XZY, ZXY, YZX, ZYX; for a bar, 0–2, the part's axis (X, Y, Z) along the bar. `facing` is the material to face off each side, in mm. The stock is centred on the part: a box on its bounding box, a bar on the smallest circle around it seen end on. Readers drop a `stock` that doesn't follow these rules. |
+| `stock` | no | The stock the part is made from. `shape` is `"box"` (a plate or block; `size` is length, width, thickness) or `"round"` (a bar; `size` is diameter, length), in mm, each above 0. `turn` is how the part sits: for a box, 0–5, which of the part's axes run along the stock's length, width and thickness, in the order XYZ, YXZ, XZY, ZXY, YZX, ZYX; for a bar, 0–2, the part's axis (X, Y, Z) along the bar. `facing` is the material to face off each side, in mm. For how many parts one piece gives: `kerf` is the cut between parts (saw or cutter width, mm; absent: 2), `grip` the length held at one end that no part uses (mm; absent: 0), and `need` how many parts are wanted (a whole number, 1 to 1,000,000; optional). The stock is centred on the part: a box on its bounding box, a bar on the smallest circle around it seen end on. Readers drop a `stock` that doesn't follow these rules. |
 | `cloud` | no | Only in copies downloaded from Portable Parts Cloud: `{ "url": "https://cloud.portable.parts/p/<id>", "sha": "<64 hex>" }`, the part's link and the SHA-256 of the stored version. A reader may ask `https://cloud.portable.parts/api/parts/<id>/latest` (no cookies) for the current `sha` and say when a newer version exists. Readers ignore any other `url`. |
 | `replies` | yes | Reserved for replies from the machinist. Write `[]`. |
 

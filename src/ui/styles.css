@@ -4365,6 +4365,136 @@ html.gloves .section-row .btn {
   margin: 0;
   text-align: right;
 }
+.stock-views {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  gap: 4px;
+}
+.stock-view-tab {
+  font: inherit;
+  font-size: 14px;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 40px;
+}
+.stock-view-tab.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.stock-yield {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border-left: 4px solid var(--ok);
+  background: var(--surface-2);
+}
+.stock-yield.bad {
+  border-left-color: var(--err);
+}
+.stock-yield-count {
+  font-size: 15px;
+}
+.stock-yield-count strong {
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+.stock-yield-detail {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.stock-drawing {
+  margin: 0;
+}
+.stock-drawing svg {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.stock-drawing figcaption {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.yd-stock {
+  fill: rgba(59, 130, 246, 0.1);
+  stroke: #3b82f6;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+.yd-grip {
+  fill: rgba(154, 167, 182, 0.35);
+}
+.yd-blank {
+  fill: none;
+  stroke: #3b82f6;
+  stroke-width: 1px;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+.yd-part {
+  fill: rgba(154, 167, 182, 0.55);
+  stroke: var(--text);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.yd-num {
+  fill: var(--text);
+  font-weight: 600;
+}
+.stock-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stock-block h3 {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.stock-cuts,
+.stock-left {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stock-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.stock-need input {
+  max-width: 12ch;
+}
+.stock-compare th:first-child {
+  text-align: left;
+}
+.stock-compare .link-btn {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+.stock-compare tr.current th .link-btn {
+  color: var(--text);
+  font-weight: 600;
+}
 @media (max-width: 760px), (orientation: portrait) {
   .stock-pane {
     flex-direction: column-reverse;

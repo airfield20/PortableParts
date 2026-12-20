@@ -30,8 +30,8 @@ for (const target of targets) {
       // Thinner stock: it fits, but there's not enough to face.
       await page.getByTestId('stock-size-2').fill('10.5');
       await expect(page.getByTestId('stock-status')).toContainText('less than the facing allowance');
-      expect(await plan(page)).toEqual({ shape: 'box', size: [62, 42, 10.5], turn: 0, facing: 1 });
-      await page.getByTestId('stock-size-2').press('Tab');
+      expect(await plan(page)).toEqual({ shape: 'box', size: [62, 42, 10.5], turn: 0, facing: 1, kerf: 2, grip: 0 });
+      await page.getByTestId('stock-size-2').blur();
       await expect(page.getByTestId('stock-recent-size').first()).toHaveText('62 × 42 × 10.5 mm');
 
       // Stock 12 × 64 × 44: the part has to stand on its side, and Best fit turns it.
@@ -59,6 +59,56 @@ for (const target of targets) {
       await expect(page.getByTestId('stock-pane')).toHaveCount(0);
       await page.evaluate(() => (globalThis as any).__csvStore.dispatch({ type: 'mode/set', mode: 'view' }));
       await expect(page.getByTestId('tab-stock')).toBeVisible();
+    });
+
+    test('How many: parts from one piece, the cut list, a quantity and sizes compared', async ({ page }) => {
+      await openApp(page, target.url());
+      await openSample(page, 'rounded_plate_mm.step');
+      await page.getByTestId('tab-stock').click();
+      await page.getByTestId('stock-size-0').fill('300');
+      await page.getByTestId('stock-size-1').fill('100');
+      await page.getByTestId('stock-view-yield').click();
+
+      // 62 × 42 × 12 blanks with 2 mm cuts: 4 along 300, 2 across 100.
+      await expect(page.getByTestId('stock-count')).toHaveText('8');
+      await expect(page.getByTestId('stock-grid')).toContainText('4 × 2 × 1 (length × width × thickness)');
+      const cuts = page.getByTestId('stock-cuts').locator('li');
+      await expect(cuts).toHaveCount(2);
+      await expect(cuts.first()).toHaveText('Cut the stock across its length into 4 blanks 62 mm long: 62 × 100 × 12 mm (4 cuts).');
+      await expect(cuts.nth(1)).toHaveText('Cut each of the 4 pieces across its width into 2 blanks 42 mm wide: 62 × 42 × 12 mm (8 cuts).');
+      await expect(page.getByTestId('stock-left').locator('li')).toHaveText(['44 × 100 × 12 mm', '4 × 62 × 12 × 12 mm']);
+      await expect(page.getByTestId('stock-drawing').locator('.yd-num')).toHaveCount(8);
+
+      // A 50 mm grip at one end costs a column.
+      await page.getByTestId('stock-grip').fill('50');
+      await expect(page.getByTestId('stock-count')).toHaveText('6');
+      await page.getByTestId('stock-grip').fill('0');
+
+      // 130 × 62: two parts lengthwise, three turned; Most parts turns it.
+      await page.getByTestId('stock-size-0').fill('130');
+      await page.getByTestId('stock-size-1').fill('62');
+      await expect(page.getByTestId('stock-count')).toHaveText('2');
+      await page.getByTestId('stock-most').click();
+      await expect(page.getByTestId('stock-count')).toHaveText('3');
+      await expect(page.getByTestId('stock-turn')).toHaveValue('1');
+
+      await page.getByTestId('stock-need').fill('40');
+      await expect(page.getByTestId('stock-pieces')).toHaveText('40 parts: 14 pieces of 130 × 62 × 12 mm, 2 spare.');
+      const rows = page.getByTestId('stock-compare').locator('tbody tr');
+      await expect(rows).toHaveCount(2);
+      await expect(rows.first()).toContainText('300 × 100 × 12 mm');
+      await expect(rows.first().locator('td')).toHaveText(['8', '53%', '5']);
+      await rows.first().getByTestId('stock-compare-use').click();
+      await expect(page.getByTestId('stock-count')).toHaveText('8');
+      expect(await plan(page)).toMatchObject({ size: [300, 100, 12], kerf: 2, grip: 0, need: 40 });
+
+      // A bar: Ø71 × 12 blanks along Z, 7 from 100 mm.
+      await page.getByTestId('stock-shape-round').click();
+      await expect(page.getByTestId('stock-count')).toHaveText('1');
+      await page.getByTestId('stock-size-1').fill('100');
+      await expect(page.getByTestId('stock-count')).toHaveText('7');
+      await expect(page.getByTestId('stock-grid')).toContainText('in a row along the bar');
+      await expect(page.getByTestId('stock-pieces')).toHaveText('40 parts: 6 pieces of Ø 71 × 100 mm, 2 spare, 600 mm of bar in all.');
     });
   });
 }
