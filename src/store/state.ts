@@ -9,6 +9,7 @@ import { calloutOnFile, isOn3d, renumber, type Callout } from '../callouts/model
 import type { Brand } from '../ui/brand';
 import type { ThemeSpec } from '../ui/theme';
 import type { Progress } from '../workers/protocol';
+import type { StockPlan } from '../stock/stock';
 
 export type LengthUnit = 'mm' | 'in';
 
@@ -82,6 +83,8 @@ export interface Manifest {
   defaultSplit?: boolean;
   /** Opens in model only: just the model, its zero and the view cube (user request, 2026-12-14). */
   showcase?: boolean;
+  /** The stock the part is made from and how it sits in it (owner, 2026-12-20). */
+  stock?: StockPlan;
   /** Reserved for M10 (replies). */
   replies?: unknown[];
   /** A copy downloaded from Portable Parts Cloud: the part's link and the stored version's SHA-256, so the
@@ -308,6 +311,7 @@ export type Action =
   | { type: 'section/picking'; on: boolean }
   | { type: 'showcase/set'; on: boolean }
   | { type: 'manifest/showcase'; on: boolean }
+  | { type: 'manifest/stock'; stock: StockPlan | undefined }
   | { type: 'origin/session'; origin: [number, number, number] | undefined }
   | { type: 'workspace/tab'; tab: string }
   | { type: 'workspace/split'; split: boolean }
@@ -376,9 +380,11 @@ export function reducer(state: State, action: Action): State {
       const section = modelGone ? null : state.section;
       // Model only belongs to the model too.
       const showcase = modelGone ? undefined : state.manifest.showcase;
+      // So does its stock plan.
+      const stock = modelGone ? undefined : state.manifest.stock;
       return {
         ...state,
-        manifest: { ...state.manifest, title, files, defaultView, defaultSplit, callouts, origin, showcase },
+        manifest: { ...state.manifest, title, files, defaultView, defaultSplit, callouts, origin, showcase, stock },
         loaded,
         workspace,
         kept,
@@ -549,6 +555,8 @@ export function reducer(state: State, action: Action): State {
       return { ...state, section: action.section, sectionPicking: false };
     case 'manifest/showcase':
       return { ...state, manifest: { ...state.manifest, showcase: action.on ? true : undefined } };
+    case 'manifest/stock':
+      return { ...state, manifest: { ...state.manifest, stock: action.stock } };
     case 'showcase/set':
       return { ...state, showcase: action.on, sectionPicking: false };
     case 'section/picking':
@@ -617,6 +625,8 @@ export function printFiles(state: State): ManifestFile[] {
 /** The tab really shown: a print tab whose file is gone falls back to the model. */
 export function activeTab(state: State): string {
   const t = state.workspace.tab;
+  // The Stock tab (owner, 2026-12-20) needs a STEP model.
+  if (t === 'stock' && state.manifest.files.some((f) => f.type === 'step')) return 'stock';
   const prints = printFiles(state);
   if (t !== 'model' && prints.some((f) => f.id === t)) return t;
   // Prints only (no model): show the first print rather than the demo box.

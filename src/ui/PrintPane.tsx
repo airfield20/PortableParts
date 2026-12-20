@@ -354,8 +354,16 @@ export function WorkspaceTabs() {
   const def = useStore((s) => s.manifest.defaultView);
   const defSplit = useStore((s) => s.manifest.defaultSplit);
   const active = useStore(activeTab);
-  const canMake = mode === 'author' && hasModel && files.some((f) => f.type === 'step');
-  if (prints.length === 0 && !canMake) return null;
+  const hasStep = hasModel && files.some((f) => f.type === 'step');
+  const canMake = mode === 'author' && hasStep;
+  if (prints.length === 0 && !hasStep) return null;
+  const go = (t: string) => store.dispatch({ type: 'workspace/tab', tab: t });
+  // Stock planning (owner, 2026-12-20), in both modes: the machinist often buys the stock.
+  const stock = hasStep && (
+    <button type="button" role="tab" aria-selected={active === 'stock'} class={`ws-tab ${active === 'stock' ? 'on' : ''}`} onClick={() => go('stock')} data-testid="tab-stock" title="Plan the stock: see the part in a plate, block or round bar">
+      <span aria-hidden="true">▭</span> Stock
+    </button>
+  );
   const make = (
     <>
       {canMake && (
@@ -369,13 +377,13 @@ export function WorkspaceTabs() {
   if (prints.length === 0)
     return (
       <div class="workspace-tabs" role="tablist" aria-label="Model and prints" data-testid="workspace-tabs">
-        <button type="button" role="tab" aria-selected class="ws-tab on" data-testid="tab-model">
+        <button type="button" role="tab" aria-selected={active === 'model'} class={`ws-tab ${active === 'model' ? 'on' : ''}`} onClick={() => go('model')} data-testid="tab-model">
           <span aria-hidden="true">⬡</span> 3D model
         </button>
+        {stock}
         {make}
       </div>
     );
-  const go = (t: string) => store.dispatch({ type: 'workspace/tab', tab: t });
   const icon = (t: string) => (t === 'pdf' ? '📄' : t === 'dxf' ? '📐' : t === 'drawing' ? '✏' : '🖼');
   return (
     <div class="workspace-tabs" data-testid="workspace-tabs">
@@ -394,6 +402,7 @@ export function WorkspaceTabs() {
           </button>
         </span>
       ))}
+      {stock}
       {make}
       {mode === 'author' && (
         <label class="ws-default" title="What the machinist sees first">
@@ -435,7 +444,7 @@ export function WorkspaceTabs() {
           aria-pressed={split}
           onClick={() => {
             store.dispatch({ type: 'workspace/split', split: !split });
-            if (!split && active === 'model') go(prints[0].id);
+            if (!split && (active === 'model' || active === 'stock')) go(prints[0].id);
           }}
           data-testid="tab-split"
           title="Model and print together: side by side in landscape, stacked in portrait"

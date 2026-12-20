@@ -136,6 +136,7 @@ export async function packOpenPart(state: State, title: string, start: { cam: [n
     brand: m.brand ?? (state.partSource === 'files' ? defaults ?? undefined : undefined),
     ...(m.origin ? { origin: m.origin } : {}),
     ...(m.showcase ? { showcase: true } : {}),
+    ...(m.stock ? { stock: m.stock } : {}),
     replies: [],
   };
   const contents = await Promise.all(parts.map(async (f) => ({ id: f.id, bytes: await fileContent.get(f.id)!.arrayBuffer() })));

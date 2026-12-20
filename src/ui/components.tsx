@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore } from '../store/store';
 import { retryNow } from '../web/pieces';
 import { cancelTask } from '../store/tasks';
+import { StockPane } from './StockPane';
 import { activeTab, displayTitle, hasModelFile, shownCallouts, shownModelId, type Task } from '../store/state';
 import { modelContent } from '../store/content';
 import type { StepModel } from '../importers/stepModel';
@@ -132,7 +133,8 @@ export function App({ importers, perf }: { importers: ImporterRegistry; perf: Pe
   // Model only (user request): just the model, the zero marker and the view cube.
   const showcase = useStore((s) => s.showcase);
   const showPrint = tab !== 'model' && !showcase;
-  const showModel = !showPrint || (split && hasModel);
+  // The Stock tab has the part in its own view, so it never splits with the 3D model.
+  const showModel = !showPrint || (split && hasModel && tab !== 'stock');
   const chrome = !showcase;
   const fileInput = useRef<HTMLInputElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
@@ -192,11 +194,11 @@ export function App({ importers, perf }: { importers: ImporterRegistry; perf: Pe
         </section>
         {showPrint && (
           <section class={`print-area${!showModel && panelOpen ? ' panel-open' : ''}${!showModel && hasStrip ? ' has-strip' : ''}`} aria-label="Print">
-            <PrintArea key={tab} fileId={tab} modelShown={showModel} />
+            {tab === 'stock' ? <StockPane /> : <PrintArea key={tab} fileId={tab} modelShown={showModel} />}
             {/* With the model hidden, the callout list, cards and notes show over the print. */}
-            {!showModel && mode === 'author' && <AuthorPanel />}
-            {!showModel && <CalloutStrip />}
-            {!showModel && (
+            {!showModel && tab !== 'stock' && mode === 'author' && <AuthorPanel />}
+            {!showModel && tab !== 'stock' && <CalloutStrip />}
+            {!showModel && tab !== 'stock' && (
               <div class="view-extras over-print">
                 {mode === 'view' && <ViewsMenu />}
                 <NotesBox />

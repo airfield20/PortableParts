@@ -8,6 +8,7 @@
  * Encryption (M6) goes between compression and the header.
  */
 import { brandJson, parseBrand } from '../ui/brand';
+import { parseStockPlan, stockJson } from '../stock/stock';
 import { PART_NOTE_MAX, NOTES_MAX, notesFromText, type Manifest, type ManifestFile, type SavedView } from '../store/state';
 import { calloutJson, parseCallouts } from '../callouts/model';
 import { linkOk } from '../share/fingerprint';
@@ -65,6 +66,7 @@ export function manifestJson(m: Manifest): string {
   if (m.defaultView) o.defaultView = m.defaultView;
   if (m.defaultView && m.defaultView !== 'model' && m.defaultSplit) o.defaultSplit = true;
   if (m.showcase) o.showcase = true;
+  if (m.stock) o.stock = stockJson(m.stock);
   if (m.cloud) o.cloud = { url: m.cloud.url, sha: m.cloud.sha };
   o.replies = m.replies ?? [];
   return JSON.stringify(o);
@@ -168,6 +170,8 @@ export function parseManifest(json: string): Manifest {
   if (typeof m.defaultView === 'string' && m.defaultView && (m.defaultView === 'model' || files.some((f) => f.id === m.defaultView))) out.defaultView = m.defaultView;
   if (out.defaultView && out.defaultView !== 'model' && m.defaultSplit === true) out.defaultSplit = true;
   if (m.showcase === true) out.showcase = true;
+  const stock = parseStockPlan(m.stock);
+  if (stock) out.stock = stock;
   // Only a Portable Parts Cloud part link: a copy never asks any other server.
   const c = m.cloud;
   if (c && typeof c.url === 'string' && /^https:\/\/cloud\.portable\.parts\/p\/[0-9A-Za-z]{22}$/.test(c.url) && typeof c.sha === 'string' && /^[0-9a-f]{64}$/.test(c.sha))

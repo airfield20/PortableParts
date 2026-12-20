@@ -47,6 +47,7 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
   const showcase = useStore((s) => !!s.manifest.showcase);
   const brand = useStore((s) => s.manifest.brand);
   const origin = useStore((s) => s.manifest.origin);
+  const stock = useStore((s) => s.manifest.stock);
   const file = parts[0];
   const units = useStore((s) => s.sessionUnits);
   const savedViews = useStore((s) => s.manifest.views);
@@ -100,6 +101,7 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
           ...(brand ? { brand } : {}),
           ...(origin ? { origin } : {}),
           ...(showcase ? { showcase: true } : {}),
+          ...(stock ? { stock } : {}),
           replies: [],
         };
         const packed = parts.filter((f) => !isLink(f));
@@ -115,7 +117,7 @@ export function SharePanel({ viewer, onClose }: { viewer: Viewer | null; onClose
       clearTimeout(t);
       ac.abort();
     };
-  }, [draft, partKey, defaultView, defaultSplit, showcase, brand, origin, units.display, units.decimals, savedViews, callouts, notes, pack]);
+  }, [draft, partKey, defaultView, defaultSplit, showcase, brand, origin, stock, units.display, units.decimals, savedViews, callouts, notes, pack]);
 
   const commitTitle = () => store.dispatch({ type: 'title/set', title: draft });
   const url = status.kind === 'ready' ? `${linkBase()}#${status.result.fragment}` : '';
