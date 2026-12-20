@@ -11,10 +11,10 @@ export const CLOUD = 'https://cloud.portable.parts';
 const DIR = process.env.PP_TEST_SESSIONS ?? join(homedir(), '.config/portableparts-cloud-test');
 
 export const LOGINS = {
-  /** "Claude test": its own Free account, and admin of the Team account. */
-  a: { file: 'session', name: 'Claude test', home: 'ClaudeTest000000000000' },
-  /** "Claude test 2": its own Free account, and a member of the Team account. */
-  b: { file: 'session2', name: 'Claude test 2', home: 'ClaudeTest000000000001' },
+  /** "Sam (design)" (was "Claude test"): its own Free account, and admin of the Team account. */
+  a: { file: 'session', name: 'Sam (design)', home: 'ClaudeTest000000000000' },
+  /** "Alex (shop)" (was "Claude test 2"): its own Free account, and a member of the Team account. */
+  b: { file: 'session2', name: 'Alex (shop)', home: 'ClaudeTest000000000001' },
 } as const;
 export type LoginKey = keyof typeof LOGINS;
 export const TEAM_NAME = 'Claude test team';

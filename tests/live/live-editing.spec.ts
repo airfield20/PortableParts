@@ -4,7 +4,7 @@ import { api, goHome, hasSession, signedIn, useAccount, TEAM_NAME, LOGINS } from
 
 /**
  * Live editing on the live Cloud, with two real browsers signed in as two people in the same Team
- * account ("Claude test" and "Claude test 2" in "Claude test team"). It edits only the team's test part:
+ * account ("Sam (design)" and "Alex (shop)" in "Claude test team"). It edits only the team's test part:
  * notes, callouts, and the zero waiting while someone else has the part open.
  */
 const PART_TITLE = 'Live check part';
@@ -71,7 +71,7 @@ test('two people in a Team account see each other and each other\'s note and cal
     for (const [page, other] of [[pageA, LOGINS.b.name], [pageB, LOGINS.a.name]] as const) {
       if (!(await page.getByTestId('author-panel').isVisible())) await page.getByTestId('callouts-panel-toggle').click();
       await expect(page.getByTestId('zero-box')).toBeDisabled();
-      await expect(page.getByTestId('zero-blocked')).toHaveText(new RegExp(`^${other} also has this part open`));
+      await expect(page.getByTestId('zero-blocked')).toHaveText(new RegExp(`^${other.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} also has this part open`));
     }
 
     // B adds a callout, renames it, then removes it; A sees each change.
