@@ -76,7 +76,7 @@ test('two people in a Team account see each other and each other\'s note and cal
 
     // B adds a callout, renames it, then removes it; A sees each change.
     const cid = `live${Date.now()}`;
-    await pageB.evaluate((cid) => (window as any).__csvStore.dispatch({ type: 'callout/add', callout: { id: cid, n: 99, type: 'note', name: 'From the second browser', text: 'From the second browser', value: '', anchor: null, pin: null } }), cid);
+    await pageB.evaluate((cid) => (window as any).__csvStore.dispatch({ type: 'callout/add', callout: { id: cid, n: 99, kind: 'note', refs: [], anchor: [0, 0, 5], note: 'From the second browser', name: 'From the second browser', severity: 'info', view: { cam: [100, -100, 80], target: [0, 0, 0], ortho: true }, by: 'author' } }), cid);
     await expect.poll(() => store(pageA, `s.manifest.callouts.find((c) => c.id === ${JSON.stringify(cid)})?.name`), { timeout: 10_000 }).toBe('From the second browser');
     await pageB.evaluate((cid) => (window as any).__csvStore.dispatch({ type: 'callout/update', id: cid, patch: { name: 'Renamed in the second browser' } }), cid);
     await expect.poll(() => store(pageA, `s.manifest.callouts.find((c) => c.id === ${JSON.stringify(cid)})?.name`), { timeout: 10_000 }).toBe('Renamed in the second browser');
