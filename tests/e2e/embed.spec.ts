@@ -104,3 +104,37 @@ test('the author chooses "3D model + print, side by side": the embed opens in sp
   await expect(frame.locator('main.split')).toBeVisible();
   await expect(frame.locator('[data-testid=pdf-page][data-rendered]').first()).toBeAttached({ timeout: 20_000 });
 });
+
+/**
+ * make-ppart.py's embed code for a file hosted beside the page (owner, 2026-12-20): the file itself in
+ * an iframe with ?embed, no portable.parts address. The offline file, made from the built offline viewer.
+ */
+test('a .ppart.html made by make-ppart.py, embedded by its filename, opens in the embed view', async ({ page, isMobile, problems }) => {
+  test.skip(isMobile, 'the generator is checked once; the embed view on phones is checked above');
+  test.setTimeout(90_000);
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const out = mkdtempSync(join(tmpdir(), 'ppart-embed-'));
+  const printed = execFileSync('python3', ['-I', resolve('site-src/tools/make-ppart.py'), resolve('test-files/cube_hole_AP214IS.step'),
+    '--title', 'Cube rev B', '--viewer', resolve('site/web/offline-viewer.html'), '--out', out], { encoding: 'utf8' });
+  const code = printed.split('\n').find((l) => l.startsWith('<iframe src="Cube'))!;
+  expect(code).toBe('<iframe src="Cube%20rev%20B.ppart.html?embed" title="Cube rev B" width="100%" height="480" style="border:0" allow="fullscreen" loading="lazy"></iframe>');
+  const file = readFileSync(join(out, 'Cube rev B.ppart.html'));
+
+  // The blog page and the file, on the same website, in the same folder.
+  await page.route(BLOG, (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><title>Blog</title><h1>My part</h1>${code}` }));
+  await page.route((u) => u.pathname === '/Cube%20rev%20B.ppart.html', (r) => r.fulfill({ contentType: 'text/html', body: file }));
+  await page.goto(BLOG);
+  const frame = page.frameLocator('iframe');
+  await expect(frame.locator('html[data-ready="true"]')).toBeAttached({ timeout: 30_000 });
+  const app = page.frames().find((f) => f.url().endsWith('Cube%20rev%20B.ppart.html?embed'))!;
+  await expect.poll(() => app.evaluate(() => (globalThis as any).__csvViewer?.stats().kind), { timeout: 40_000 }).toBe('model');
+  await expect(frame.getByTestId('embed-bar')).toBeVisible();
+  await expect(frame.getByTestId('doc-title')).toHaveText('Cube rev B');
+  expect(await app.evaluate(() => (globalThis as any).__csvStore.getState().mode)).toBe('view');
+  // The new-tab link is the same file without ?embed, on this website.
+  expect(await frame.getByTestId('embed-new-tab').getAttribute('href')).toBe('http://127.0.0.1:4174/Cube%20rev%20B.ppart.html');
+  expect(problems).toEqual([]);
+});

@@ -11,6 +11,7 @@ import { inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { withPackage } from '../../src/share/webExport';
 import { exportFileName } from '../../src/share/htmlExport';
+import { embedCode } from '../../src/share/embed';
 
 const SCRIPT = resolve('site-src/tools/make-ppart.py');
 const STEP = resolve('test-files/cube_hole_AP214IS.step');
@@ -54,6 +55,12 @@ describe('make-ppart.py', () => {
     }
     expect(at).toBe(c.length);
     expect(printedWeb).toContain(`https://portable.parts/PortableParts.ppart.html#${pkg}`);
+  });
+
+  it('prints the app\'s embed code: the file by its name, and the link when it fits', () => {
+    expect(printedOffline).toContain(embedCode('Cube%20rev%20B.ppart.html?embed', 'Cube <rev B>'));
+    expect(printedWeb).toContain(embedCode('Cube%20rev%20B.web.ppart.html?embed', 'Cube <rev B>'));
+    expect(printedWeb).toContain(embedCode(`https://portable.parts/PortableParts.ppart.html?embed#${pkg}`, 'Cube <rev B>'));
   });
 
   it('puts the package block only before the page’s last </body>', () => {

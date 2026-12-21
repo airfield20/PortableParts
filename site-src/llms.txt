@@ -14,7 +14,7 @@ Don't try to upload files into the web app; build the part directly with this sc
 
 - **By default, make the offline file**, `<title>.ppart.html`. The whole viewer is inside, so the user can open it later and anywhere, with no internet connection. The script downloads the viewer page from https://portable.parts/web/offline-viewer; if your sandbox has no internet, download that page another way and pass it with `--viewer`.
 - **Only when the user wants to see the part in your chat window, make the web file** with `--web`: `<title>.web.ppart.html`. The `.web` in the name says it needs internet. It is the viewer itself, without its 3D engine and PDF/DXF readers, which it downloads from portable.parts when it opens (and keeps trying until it gets them): about 1 MB plus the part, small enough for chat side panels and previews. No frames. The script downloads its page from https://portable.parts/web/viewer (or give a saved copy with `--viewer`).
-- Either way, the script also prints a **link**, `https://portable.parts/PortableParts.ppart.html#1.…`, with the part inside the address. Show it as a clickable link. Best under 8,000 characters for email and chat; browsers open up to about 64,000.
+- Either way, the script also prints the embed code (below) and a **link**, `https://portable.parts/PortableParts.ppart.html#1.…`, with the part inside the address. Show it as a clickable link. Best under 8,000 characters for email and chat; browsers open up to about 64,000.
 
 ### Offline files: limitations
 
@@ -22,6 +22,18 @@ Don't try to upload files into the web app; build the part directly with this sc
 - **They can't be viewed in a chat window.** Chat side panels and previews refuse files this size (ChatGPT's limit is 10 MiB), so the user sees "file too large" instead of the part. Many email and chat services also refuse or strip attachments this size.
 - **The user must download it** and open it in a browser on their own computer or phone.
 - **Web files have the opposite trade-off:** they show in a chat window, but open only with internet, and only while portable.parts is reachable. If the user wants both, make both: the web file to look at now, the offline file to keep.
+
+## Embed a Portable Part in a web page
+
+The script also prints the embed code: an iframe that shows the part in the viewer's compact embed view, with a slim toolbar, the measuring tools and an **Open full screen** button. Add `?embed` to any address that opens a part to get that view.
+
+- **The file, by its filename** (works for any size). Put the `.ppart.html` file on the same website as the page, in the same folder, and paste:
+  `<iframe src="Part%20name.ppart.html?embed" title="Part name" width="100%" height="480" style="border:0" allow="fullscreen" loading="lazy"></iframe>`
+  It must be served over http(s); an iframe of a file on someone's own disk won't load. Which file to host:
+  - The offline file needs nothing from portable.parts, but visitors download about 13 MB when it loads.
+  - The web file (`--web`) is about 1 MB plus the part, but it only works while portable.parts is reachable.
+- **The link, with nothing to host** (small parts only). When the link fits (up to about 64,000 characters), the script also prints an iframe of `https://portable.parts/PortableParts.ppart.html?embed#1.…`, with the part inside the address.
+- **Portable Parts Cloud, with nothing to host** (any size). Upload the part on https://cloud.portable.parts, make it public, and embed its link with `?embed`: `<iframe src="https://cloud.portable.parts/p/<part id>?embed" ...>`. Every page that embeds it shows the latest saved version after an edit. The part must be public: a private part shows "This part doesn't exist, or it's private" in the iframe, even to its owner. Free accounts work, but their parts are deleted 90 days after upload, and the embed then stops working. Pro (coming soon) keeps them.
 
 A Portable Part has exactly one STEP model (AP203, AP214 or AP242) and any number of prints. Callouts pinned to faces need the app: open the part and add them in Author mode.
 

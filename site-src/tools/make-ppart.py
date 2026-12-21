@@ -17,17 +17,21 @@ Writes one file, next to the model unless --out says otherwise:
                            previews refuse files as big as the offline one.
 Both are a viewer page from portable.parts with the part added; the script downloads the right page
 (https://portable.parts/web/offline-viewer or https://portable.parts/web/viewer), or give a saved copy
-with --viewer. It also prints a portable.parts link with the part inside, which opens it too.
+with --viewer. It also prints a portable.parts link with the part inside, which opens it too, and
+the code to embed the part in a web page: an iframe of the file (put the file on the same website,
+beside the page) and, when the part fits in a link, an iframe of the link (nothing to host).
 
 Options: --units mm|in, --decimals N, --open-print (open on the first print, beside the model),
 --notes "text" (the part's notes, one per line).
 """
 import argparse
 import base64
+import html
 import json
 import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -76,6 +80,13 @@ def with_package(viewer_html, pkg):
     if at < 0:
         raise ValueError("that isn't a Portable Parts viewer page")
     return page[:at] + '<script type="application/octet-stream" id="pkg">%s</script>\n' % pkg + page[at:]
+
+
+def embed_code(src, title):
+    """The app's embed code (src/share/embed.ts embedCode): the viewer's embed view (?embed) in an iframe."""
+    esc = lambda t: html.escape(t).replace("&#x27;", "&#39;")
+    return '<iframe src="%s" title="%s" width="100%%" height="480" style="border:0" allow="fullscreen" loading="lazy"></iframe>' % (
+        esc(src), esc(title))
 
 
 def main(argv=None):
@@ -127,6 +138,11 @@ def main(argv=None):
     link = VIEWER + "#" + pkg
     print("Link (%d characters%s):" % (len(link), "; long links may not paste into email or chat" if len(link) > 8000 else ""))
     print(link if len(link) <= 64000 else "  too long to share as a link; use the file")
+    print("Embed in a web page: put %s on the same website as the page, in the same folder, and paste:" % os.path.basename(path))
+    print(embed_code(urllib.parse.quote(os.path.basename(path)) + "?embed", title))
+    if len(link) <= 64000:
+        print("Or embed it with nothing to host (the part is inside the address):")
+        print(embed_code(VIEWER + "?embed#" + pkg, title))
 
 
 if __name__ == "__main__":
