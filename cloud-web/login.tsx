@@ -40,6 +40,10 @@ function LoginPage() {
         <div class="wrap narrow">
           <h1>{creating ? 'Create an account' : 'Sign in'}</h1>
           <p class="lede">Keep your Portable Parts in one place and share them with a short link.</p>
+          <p class="beta-note" data-testid="beta-note">
+            <strong>Portable Parts Cloud is in beta.</strong> New features are being added and tested all the time, so things may change. Keep your own copies
+            of parts you can’t lose.
+          </p>
           {PROBLEMS[problem] && (
             <p class="error" role="alert" data-testid="auth-error">
               {PROBLEMS[problem]}
